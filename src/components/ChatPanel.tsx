@@ -1,7 +1,8 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {Bot, Check, ChevronDown, Eraser, FileJson, Search, Send, Settings2, User, X} from 'lucide-react';
 import {buildChatContext} from '../api/client';
-import type {ChatMessageView, ProviderView, RecordingLog} from '../types/api';
+import type {ChatMessageView, ModelView, RecordingLog} from '../types/api';
+import {providerLogo} from '../utils/providerLogos';
 import {presetMeta} from '../utils/providers';
 
 interface Props {
@@ -11,9 +12,9 @@ interface Props {
   onSend: (message: string, recording: RecordingLog | null) => Promise<void>;
   onClear: () => void;
   busy: boolean;
-  providers: ProviderView[];
-  activeProviderId: string | null;
-  onSelectProvider: (id: string) => void;
+  models: ModelView[];
+  activeModelId: string | null;
+  onSelectModel: (id: string) => void;
   onOpenSettings: () => void;
 }
 
@@ -24,9 +25,9 @@ export function ChatPanel({
   onSend,
   onClear,
   busy,
-  providers,
-  activeProviderId,
-  onSelectProvider,
+  models,
+  activeModelId,
+  onSelectModel,
   onOpenSettings,
 }: Props) {
   const [input, setInput] = useState('');
@@ -37,17 +38,21 @@ export function ChatPanel({
   const pickerRef = useRef<HTMLDivElement>(null);
   const context = buildChatContext(messages, pendingRecording);
 
-  const activeProvider = providers.find((p) => p.id === activeProviderId) ?? null;
-  const activeMeta = presetMeta(activeProvider?.presetKey ?? null);
+  const activeModel = models.find((m) => m.id === activeModelId) ?? null;
+  const activeMeta = presetMeta(activeModel?.presetKey ?? null);
+  const activeLogo = providerLogo(activeModel?.presetKey ?? null);
 
-  const filteredProviders = useMemo(() => {
-    const configured = providers.filter((p) => p.hasApiKey);
+  const filteredModels = useMemo(() => {
+    const configured = models.filter((m) => m.hasApiKey);
     const q = keyword.trim().toLowerCase();
     if (!q) return configured;
     return configured.filter(
-      (p) => p.name.toLowerCase().includes(q) || p.modelName.toLowerCase().includes(q),
+      (m) =>
+        m.name.toLowerCase().includes(q) ||
+        m.modelName.toLowerCase().includes(q) ||
+        m.providerName.toLowerCase().includes(q),
     );
-  }, [providers, keyword]);
+  }, [models, keyword]);
 
   useEffect(() => {
     if (!pickerOpen) return;
@@ -164,16 +169,18 @@ export function ChatPanel({
             className="flex w-full items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-left transition hover:border-blue-300 hover:bg-slate-100"
           >
             <span
-              className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[9px] font-bold"
+              className="flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-full text-[9px] font-bold"
               style={{ backgroundColor: activeMeta.badgeBg, color: activeMeta.badgeColor }}
             >
-              {activeMeta.badge}
+              {activeLogo ? (
+                <img src={activeLogo} alt={activeModel?.providerName ?? ''} className="h-full w-full object-contain" />
+              ) : activeMeta.badge}
             </span>
             <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-slate-700">
-              {activeProvider ? activeProvider.name : '选择模型'}
-              {activeProvider && (
-                <span className="ml-1.5 font-mono text-[10px] font-normal text-slate-400">
-                  {activeProvider.modelName}
+              {activeModel ? activeModel.name : '选择模型'}
+              {activeModel && (
+                <span className="ml-1.5 text-[10px] font-normal text-slate-400">
+                  {activeModel.providerName} · {activeModel.modelName}
                 </span>
               )}
             </span>
@@ -195,20 +202,21 @@ export function ChatPanel({
                 </div>
               </div>
               <div className="max-h-72 overflow-y-auto p-1.5">
-                {filteredProviders.length === 0 ? (
+                {filteredModels.length === 0 ? (
                   <p className="py-6 text-center text-[11px] text-slate-400">
-                    {providers.some((p) => p.hasApiKey) ? '没有匹配的模型' : '暂无已配置的模型'}
+                    {models.some((m) => m.hasApiKey) ? '没有匹配的模型' : '暂无已配置的模型'}
                   </p>
                 ) : (
-                  filteredProviders.map((p) => {
-                    const meta = presetMeta(p.presetKey);
-                    const isActive = p.id === activeProviderId;
+                  filteredModels.map((m) => {
+                    const meta = presetMeta(m.presetKey);
+                    const logo = providerLogo(m.presetKey);
+                    const isActive = m.id === activeModelId;
                     return (
                       <button
-                        key={p.id}
+                        key={m.id}
                         type="button"
                         onClick={() => {
-                          onSelectProvider(p.id);
+                          onSelectModel(m.id);
                           setPickerOpen(false);
                           setKeyword('');
                         }}
@@ -217,23 +225,25 @@ export function ChatPanel({
                         }`}
                       >
                         <span
-                          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[10px] font-bold"
+                          className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full text-[10px] font-bold"
                           style={{ backgroundColor: meta.badgeBg, color: meta.badgeColor }}
                         >
-                          {meta.badge}
+                          {logo ? (
+                            <img src={logo} alt={m.providerName} className="h-full w-full object-contain" />
+                          ) : meta.badge}
                         </span>
                         <span className="min-w-0 flex-1">
                           <span className="flex flex-wrap items-center gap-1.5">
-                            <span className="truncate text-xs font-medium text-slate-800">{p.name}</span>
+                            <span className="truncate text-xs font-medium text-slate-800">{m.name}</span>
                             <span className="rounded-full bg-teal-50 px-1.5 py-0.5 text-[9px] text-teal-700">
                               可用
                             </span>
                             <span className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[9px] text-slate-500">
-                              {p.isPreset ? '预设' : '自定义'}
+                              {m.providerName}
                             </span>
                           </span>
                           <span className="mt-0.5 block truncate font-mono text-[10px] text-slate-400">
-                            {p.modelName}
+                            {m.modelName}
                           </span>
                         </span>
                         {isActive && <Check className="h-4 w-4 shrink-0 text-teal-600" />}

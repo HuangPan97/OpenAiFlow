@@ -4,6 +4,7 @@ import {join} from 'node:path';
 import {
   ChatMessage,
   EnvironmentVariable,
+  ModelConfig,
   ModelProvider,
   Setting,
   Workflow,
@@ -16,6 +17,7 @@ export const entities = [
   WorkflowNode,
   WorkflowConnection,
   EnvironmentVariable,
+  ModelConfig,
   ModelProvider,
   ChatMessage,
   Setting,

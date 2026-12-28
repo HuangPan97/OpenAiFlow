@@ -1,5 +1,5 @@
 import type {ExportedFlow, FlowEdge, FlowNode, WorkflowDetail} from '../services/workflowService.js';
-import type {ProviderView} from '../services/providerService.js';
+import type {ModelView, ProviderView} from '../services/providerService.js';
 import type {VariableScopeList} from '../services/variableService.js';
 import type {RecordingLog, RecordingStep} from '../services/recordingService.js';
 import type {ExecutionLog, ExecutionRuntime} from '../services/executionService.js';
@@ -26,28 +26,46 @@ export interface IpcApi {
   workflowDelete(id: string): Promise<void>;
   workflowClearChat(id: string): Promise<void>;
 
-  providerList(): Promise<{ providers: ProviderView[]; activeProviderId: string | null }>;
+  providerList(): Promise<{
+    providers: ProviderView[];
+    models: ModelView[];
+    activeModelId: string | null;
+  }>;
   providerUpdate(
     id: string,
     patch: {
       name?: string;
       baseUrl?: string;
-      modelName?: string;
       apiKey?: string;
       apiFormat?: string;
       fullUrl?: boolean;
     },
   ): Promise<ProviderView>;
   providerCreate(input: {
-    name: string;
+    name?: string;
     baseUrl: string;
-    modelName: string;
     apiKey: string;
     apiFormat?: string;
     fullUrl?: boolean;
   }): Promise<ProviderView>;
   providerDelete(id: string): Promise<void>;
-  providerSetActive(id: string): Promise<void>;
+  modelCreate(input: { providerId: string; modelName: string; displayName?: string }): Promise<ModelView>;
+  modelUpdate(id: string, patch: { modelName?: string; displayName?: string }): Promise<ModelView>;
+  modelDelete(id: string): Promise<void>;
+  modelSetActive(id: string): Promise<void>;
+  providerTest(input: {
+    baseUrl: string;
+    apiKey?: string;
+    modelName: string;
+    fullUrl?: boolean;
+    providerId?: string;
+  }): Promise<{ latencyMs: number }>;
+  providerModels(input: {
+    baseUrl: string;
+    apiKey?: string;
+    fullUrl?: boolean;
+    providerId?: string;
+  }): Promise<string[]>;
 
   variableList(workflowId?: string): Promise<VariableScopeList>;
   variableUpsert(input: {
@@ -73,7 +91,7 @@ export interface IpcApi {
 
   aiChat(input: {
     workflowId: string;
-    providerId?: string;
+    modelId?: string;
     message: string;
     recording?: RecordingLog | null;
   }): Promise<ChatResult>;

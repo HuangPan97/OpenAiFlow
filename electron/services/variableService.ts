@@ -7,7 +7,7 @@ import {maskSecret} from '../security/mask.js';
 import type {RecordingStep} from './recordingService.js';
 import type {FlowNode} from './workflowService.js';
 
-/** 占位符名允许以流程 ID 前 5 位十六进制开头（可能是数字） */
+/** 占位符名支持字母、数字、下划线，兼容用户手动以数字开头命名 */
 export const PLACEHOLDER_NAME = '[A-Za-z0-9_]+';
 export const PLACEHOLDER_GLOBAL = new RegExp(`\\{\\{\\s*(${PLACEHOLDER_NAME})\\s*\\}\\}`, 'g');
 
@@ -65,7 +65,7 @@ function toView(row: EnvironmentVariable, workflowName?: string): VariableView {
 
 function validateKey(key: string): string {
   const trimmed = key.trim();
-  // 自动抽取的变量以流程 ID 前 5 位开头，可能是数字，因此允许数字开头
+  // 允许数字开头，兼容用户手动命名的变量
   if (!new RegExp(`^${PLACEHOLDER_NAME}$`).test(trimmed)) {
     throw new Error('变量名仅支持字母、数字和下划线，且不能为空');
   }
@@ -205,9 +205,12 @@ function pickRecordingStep(
 }
 
 /**
- * 把 AI 生成的 fill/select 节点统一抽取为流程变量：
- * - 变量名 = 流程 ID 前 5 位 + "_" + AI 语义变量名，流程内不重复；
- * - 录制时的输入/选择值存为该流程变量的默认值（密码框留空并标记 password 类型）；
+ * 把 AI 生成的 fill/select 节点统一抽取为流程变量占位符：
+ * - 变量名直接使用 AI 语义变量名（如 USERNAME / PASSWORD），仅保证当前流程内不重名，
+ *   不拼接流程 ID 前缀，复制、导入导出流程后变量名保持一致；
+ * - 不自动创建环境变量，环境变量仅由用户手动配置；
+ * - 录制时的输入/选择值作为首次执行默认值写入执行映射（密码类不保存录制值），
+ *   已有执行映射不再被录制值覆盖，执行后由用户本次输入的值更新；
  * - 已有节点保留原变量名与变量值，避免多轮修改破坏用户配置与上次执行映射。
  */
 export async function applyExtractedVariables(
@@ -216,13 +219,15 @@ export async function applyExtractedVariables(
   steps: RecordingStep[] = [],
   previousNodes: FlowNode[] = [],
 ): Promise<FlowNode[]> {
-  const prefix = workflowId.slice(0, 5);
   const existing = await listVariables(workflowId);
   const used = new Set([
-    ...existing.global.map((v) => v.key),
     ...existing.workflow.map((v) => v.key),
+    ...collectNodePlaceholders(previousNodes),
   ]);
   const previousById = new Map(previousNodes.map((n) => [n.id, n]));
+  const storedBindings = await readStoredBindings(workflowId);
+  const recordedDefaults: Record<string, ExecutionBindingInput> = {};
+  const secretKeys: string[] = [];
   const inputSteps = steps.filter((s) => s.type === 'fill' || s.type === 'select');
   let cursor = 0;
   const result: FlowNode[] = [];
@@ -244,11 +249,9 @@ export async function applyExtractedVariables(
     // 已绑定变量的节点在多轮修改时保留原占位符（含用户手动绑定的全局变量）
     const preserved = Boolean(prevMatch);
     const valueKey = String(data.value ?? '').match(new RegExp(`^\\{\\{\\s*(${PLACEHOLDER_NAME})\\s*\\}\\}$`))?.[1];
-    const semantic = sanitizeVariableName(
-      data.variableKey ?? (valueKey && !valueKey.startsWith(prefix) ? valueKey : ''),
-    );
+    const semantic = sanitizeVariableName(data.variableKey ?? valueKey ?? '');
     const baseName = semantic || `${action === 'select' ? 'SELECT' : 'INPUT'}_${cursor}`;
-    let key = preserved ? prevMatch![1] : `${prefix}_${baseName}`;
+    let key = preserved ? prevMatch![1] : baseName;
     if (!preserved && used.has(key)) {
       let suffix = 2;
       while (used.has(`${key}_${suffix}`)) suffix += 1;
@@ -264,21 +267,19 @@ export async function applyExtractedVariables(
     const recorded = String(step?.value ?? '');
     const defaultText = isSecret || !step || recorded.startsWith('{{') ? '' : recorded;
 
-    if (!preserved) {
-      await upsertVariable({
-        workflowId,
-        key,
-        type: isSecret ? 'password' : 'text',
-        value: defaultText,
-      });
+    if (isSecret) secretKeys.push(key);
+    // 只有从未执行（也没有映射记录）的变量才使用录制值兜底，之后一律沿用上次执行数据
+    if (defaultText && !storedBindings[key]) {
+      recordedDefaults[key] = { mode: 'value', value: defaultText };
     }
     data.value = `{{${key}}}`;
-    data.variableKey = preserved
-      ? (key.startsWith(`${prefix}_`) ? key.slice(prefix.length + 1) : key)
-      : baseName;
+    data.variableKey = preserved ? key : baseName;
     if (action === 'fill') data.isPassword = isSecret;
     else delete data.isPassword;
     result.push({ ...node, data });
+  }
+  if (Object.keys(recordedDefaults).length > 0) {
+    await saveExecutionBindings(workflowId, recordedDefaults, secretKeys);
   }
   return result;
 }

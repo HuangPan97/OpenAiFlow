@@ -20,6 +20,7 @@
     "pack:win:full": "npm run build && cross-env AIFLOW_INCLUDE_BROWSERS=1 npm run prepare:win:resources && electron-builder --win --x64"
   },
   "dependencies": {
+    "@lobehub/icons-static-svg": "^1.107.0",
     "@napi-rs/keyring": "^2.1.3",
     "@xyflow/react": "^12.10.0",
     "better-sqlite3": "^12.11.1",
@@ -63,12 +64,16 @@
       {
         "from": "build/python",
         "to": "python",
-        "filter": ["**/*"]
+        "filter": [
+          "**/*"
+        ]
       },
       {
         "from": "build/playwright-browsers",
         "to": "playwright-browsers",
-        "filter": ["**/*"]
+        "filter": [
+          "**/*"
+        ]
       }
     ],
     "asar": true,
@@ -80,7 +85,9 @@
       "target": [
         {
           "target": "nsis",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "artifactName": "AiFlow-Setup-${version}.${ext}"

@@ -1,17 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync, rmSync} from 'node:fs';
+import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {db, initContext} from '../dist-electron/context.js';
 import {decrypt} from '../dist-electron/security/crypto.js';
 import {maskSecret} from '../dist-electron/security/mask.js';
 import {
-    createCustomProvider,
-    deleteCustomProvider,
+    createModel,
+    createProvider,
+    deleteModel,
+    deleteProvider,
+    fetchProviderModels,
     getDecryptedProvider,
     listProviders,
-    setActiveProvider,
+    setActiveModel,
     updateProvider,
 } from '../dist-electron/services/providerService.js';
 import {
@@ -52,45 +56,67 @@ test.after(async () => {
   rmSync(tmp, { recursive: true, force: true });
 });
 
-test('预设提供商自动写入 SQLite 且密钥加密/脱敏', async () => {
+test('预设渠道商与模型：密钥加密/脱敏、同渠道多模型与激活', async () => {
   const { providers } = await listProviders();
   assert.ok(providers.length >= 6);
   const deepseek = providers.find((p) => p.presetKey === 'deepseek');
   assert.ok(deepseek);
+  assert.equal(deepseek.name, 'DeepSeek');
   assert.equal(deepseek.hasApiKey, false);
 
   await updateProvider(deepseek.id, { apiKey: 'sk-1234567890abcd' });
+  const first = await createModel({ providerId: deepseek.id, modelName: 'deepseek-chat', displayName: 'DS Chat' });
+  const second = await createModel({ providerId: deepseek.id, modelName: 'deepseek-reasoner' });
+  assert.equal(first.providerName, 'DeepSeek');
+  assert.equal(second.providerName, 'DeepSeek');
+  assert.equal(first.name, 'DS Chat');
+  assert.equal(first.apiKeyMasked, 'sk-****abcd');
+
   const after = await listProviders();
-  const updated = after.providers.find((p) => p.id === deepseek.id);
-  assert.equal(updated.hasApiKey, true);
-  assert.equal(updated.apiKeyMasked, 'sk-****abcd');
-  assert.equal(updated.apiKeyEncrypted, undefined); // 渲染层契约不含密文字段
+  assert.equal(after.providers.find((p) => p.id === deepseek.id).name, 'DeepSeek');
+  assert.equal(after.models.filter((m) => m.providerId === deepseek.id).length, 2);
 
   const row = await db().getRepository('ModelProvider').findOneBy({ id: deepseek.id });
   assert.ok(row.apiKeyEncrypted && row.apiKeyEncrypted.startsWith('v1.'));
   assert.notEqual(row.apiKeyEncrypted, 'sk-1234567890abcd');
   assert.equal(decrypt(row.apiKeyEncrypted, TEST_MASTER_KEY), 'sk-1234567890abcd');
 
-  await setActiveProvider(deepseek.id);
+  await setActiveModel(second.id);
   const decrypted = await getDecryptedProvider();
+  assert.equal(decrypted.modelName, 'deepseek-reasoner');
   assert.equal(decrypted.apiKey, 'sk-1234567890abcd');
   assert.equal(decrypted.baseUrl, 'https://api.deepseek.com/v1');
 });
 
-test('自定义提供商增删', async () => {
-  const created = await createCustomProvider({
+test('自定义渠道商与多款模型增删', async () => {
+  const created = await createProvider({
     name: '本地 Ollama',
     baseUrl: 'http://localhost:11434/v1/',
-    modelName: 'qwen2.5:7b',
     apiKey: 'ollama-local-key',
   });
   assert.equal(created.baseUrl, 'http://localhost:11434/v1');
   assert.equal(created.apiKeyMasked, '****-key');
-  const { providers } = await listProviders();
-  assert.ok(providers.some((p) => p.id === created.id));
-  await deleteCustomProvider(created.id);
+  const m1 = await createModel({ providerId: created.id, modelName: 'qwen2.5:7b' });
+  const m2 = await createModel({ providerId: created.id, modelName: 'llama3:8b' });
+  const { providers, models } = await listProviders();
+  assert.equal(providers.find((p) => p.id === created.id).name, '本地 Ollama');
+  assert.equal(models.filter((m) => m.providerId === created.id).length, 2);
+  assert.equal(m1.providerName, '本地 Ollama');
+  assert.equal(m2.providerName, '本地 Ollama');
+  // 相同地址与密钥的自定义连接复用，不重复生成渠道商
+  const reused = await createProvider({
+    name: '另一个名字',
+    baseUrl: 'http://localhost:11434/v1/',
+    apiKey: 'ollama-local-key',
+  });
+  assert.equal(reused.id, created.id);
+  await deleteModel(m1.id);
+  assert.equal((await listProviders()).models.some((m) => m.id === m1.id), false);
+  await deleteModel(m2.id);
+  // 最后一个自定义模型删除后，内部渠道商自动清理
   const after = await listProviders();
   assert.equal(after.providers.some((p) => p.id === created.id), false);
+  assert.equal(after.models.some((m) => m.providerId === created.id), false);
 });
 
 test('Password 变量加密存储、脱敏展示、执行层解密注入', async () => {
@@ -232,11 +258,10 @@ test('流程节点/连线/聊天记录持久化', async () => {
   await deleteWorkflow(flow.id);
 });
 
-test('自动抽取输入/选择变量：流程 ID 前 5 位前缀、流程内去重、录制默认值与密码类型', async () => {
+test('自动抽取输入/选择变量：仅用语义变量名、当前流程内去重、录制值兜底且不生成环境变量', async () => {
   const flow = await createWorkflow('变量抽取流程');
-  const prefix = flow.id.slice(0, 5);
-  // 全局变量与自动变量名同名时不应误引用
-  const globalVar = await upsertVariable({ key: `${prefix}_USERNAME`, type: 'text', value: 'global-name' });
+  // 全局变量与自动变量名同名时不应触发改名（去重只在当前流程内进行）
+  const globalVar = await upsertVariable({ key: 'USERNAME', type: 'text', value: 'global-name' });
 
   const steps = [
     { index: 1, type: 'fill', selector: 'input[name="username"]', name: 'username', label: '用户名', value: 'alice' },
@@ -254,40 +279,54 @@ test('自动抽取输入/选择变量：流程 ID 前 5 位前缀、流程内去
 
   const out = await applyExtractedVariables(flow.id, nodes, steps);
   const keys = out.slice(1).map((n) => String(n.data.value).replace(/^\{\{|\}\}$/g, ''));
-  assert.deepEqual(keys, [
-    `${prefix}_USERNAME_2`,
-    `${prefix}_PASSWORD`,
-    `${prefix}_ROLE`,
-    `${prefix}_USERNAME_3`,
-  ]);
+  assert.deepEqual(keys, ['USERNAME', 'PASSWORD', 'ROLE', 'USERNAME_2']);
   assert.deepEqual(collectNodePlaceholders(out), keys);
-  // 流程变量默认值来自录制值；密码留空
-  const listed = await listVariables(flow.id);
-  const byKey = new Map(listed.workflow.map((v) => [v.key, v]));
-  assert.equal(byKey.get(`${prefix}_USERNAME_2`).displayValue, 'alice');
-  assert.equal(byKey.get(`${prefix}_PASSWORD`).type, 'password');
-  assert.equal(byKey.get(`${prefix}_PASSWORD`).displayValue, '');
-  assert.equal(byKey.get(`${prefix}_ROLE`).displayValue, 'admin');
-  assert.equal(byKey.get(`${prefix}_USERNAME_3`).displayValue, 'bob');
+  // AI 生成不创建任何流程环境变量，环境变量仅由用户手动配置
+  assert.equal((await listVariables(flow.id)).workflow.length, 0);
+  // 录制值作为首次执行默认值写入执行映射；密码类不保存录制值
+  const bindings = await getExecutionBindings(flow.id);
+  assert.equal(bindings.USERNAME.value, 'alice');
+  assert.equal(bindings.PASSWORD, undefined);
+  assert.equal(bindings.ROLE.value, 'admin');
+  assert.equal(bindings.USERNAME_2.value, 'bob');
   assert.equal(out[2].data.isPassword, true);
-  // 即使流程 ID 前 5 位以数字开头也能解析（流程变量优先于全局变量）
-  const resolved = await resolveVariablePlaceholders(`{{${keys[0]}}}`, flow.id);
-  assert.equal(resolved, 'alice');
+  // 未注入执行值时按普通环境变量解析；执行时注入录制值后覆盖
+  assert.equal(await resolveVariablePlaceholders('{{USERNAME}}', flow.id), 'global-name');
+  assert.equal(
+    await resolveVariablePlaceholders('{{USERNAME}}', flow.id, { values: { USERNAME: bindings.USERNAME.value } }),
+    'alice',
+  );
 
-  // 多轮增量编辑保留已绑定变量名，不重复加前缀
+  // 上次执行数据优先：保存新执行值后，多轮 AI 增量编辑不覆盖，并保留已绑定变量名
+  await saveExecutionBindings(flow.id, { USERNAME: { mode: 'value', value: 'charlie' } });
   const edited = out.map((n) => (n.id === 'n2' ? { ...n, data: { ...n.data, label: '填写账号' } } : n));
   const again = await applyExtractedVariables(flow.id, edited, steps, out);
-  assert.equal(again[1].data.value, `{{${keys[0]}}}`);
+  assert.equal(again[1].data.value, '{{USERNAME}}');
+  assert.equal((await getExecutionBindings(flow.id)).USERNAME.value, 'charlie');
+
+  // 复制/导入流程不改写变量占位符
+  await saveFlow(flow.id, out, []);
+  const copied = await duplicateWorkflow(flow.id, '变量抽取流程（副本）');
+  assert.deepEqual(collectNodePlaceholders(copied.nodes), keys);
+  const imported = await importWorkflow('导入的变量抽取流程', {
+    version: 1,
+    name: flow.name,
+    description: '',
+    nodes: out,
+    edges: [],
+  });
+  assert.deepEqual(collectNodePlaceholders(imported.nodes), keys);
 
   await deleteVariable(globalVar.id);
   await deleteWorkflow(flow.id);
+  await deleteWorkflow(copied.id);
+  await deleteWorkflow(imported.id);
 });
 
 test('执行变量映射：加密落盘、密码脱敏回传、主进程注入上次密码明文', async () => {
   const flow = await createWorkflow('执行映射流程');
-  const prefix = flow.id.slice(0, 5);
-  const userKey = `${prefix}_USERNAME`;
-  const pwdKey = `${prefix}_PASSWORD`;
+  const userKey = 'USERNAME';
+  const pwdKey = 'PASSWORD';
   await upsertVariable({ workflowId: flow.id, key: userKey, type: 'text', value: 'alice' });
   await upsertVariable({ workflowId: flow.id, key: pwdKey, type: 'password', value: '' });
 
@@ -405,4 +444,41 @@ test('AI 节点层兜底：合并相邻同定位重复 click 节点并重连边'
   const result = dedupeConsecutiveClickNodes(nodes, edges);
   assert.deepEqual(result.nodes.map((n) => n.id), ['n1', 'n4']);
   assert.deepEqual(result.edges.map((e) => `${e.source}->${e.target}`), ['n1->n4']);
+});
+
+test('获取模型列表：请求 /models、去重、完整 URL 推导与错误脱敏', async () => {
+  const seen = [];
+  const server = createServer((req, res) => {
+    const key = (req.headers.authorization ?? '').replace(/^Bearer /, '');
+    seen.push({ url: req.url, auth: req.headers.authorization });
+    if (key !== 'sk-fetch-secret-1234') {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: `Invalid key ${key}` } }));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ data: [{ id: 'deepseek-chat' }, { id: 'deepseek-reasoner' }, { id: 'deepseek-chat' }] }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}/v1`;
+  try {
+    const models = await fetchProviderModels({ baseUrl, apiKey: 'sk-fetch-secret-1234' });
+    assert.deepEqual(models, ['deepseek-chat', 'deepseek-reasoner']);
+    assert.equal(seen[0].url, '/v1/models');
+    assert.equal(seen[0].auth, 'Bearer sk-fetch-secret-1234');
+
+    await fetchProviderModels({
+      baseUrl: `${baseUrl}/chat/completions`,
+      apiKey: 'sk-fetch-secret-1234',
+      fullUrl: true,
+    });
+    assert.equal(seen[1].url, '/v1/models');
+
+    await assert.rejects(
+      fetchProviderModels({ baseUrl, apiKey: 'bad-key' }),
+      (err) => err.message.includes('API Key 无效') && !err.message.includes('bad-key'),
+    );
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 });

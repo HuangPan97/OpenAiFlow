@@ -2,8 +2,6 @@ export interface PresetProvider {
   presetKey: string;
   name: string;
   baseUrl: string;
-  modelName: string;
-  models: string[];
   docsHint: string;
   badge: string;
   badgeBg: string;
@@ -12,15 +10,13 @@ export interface PresetProvider {
 
 /**
  * 预设模型提供商：统一采用 OpenAI 兼容格式（/chat/completions）。
- * 用户选择提供商后只需填写 API Key，即可直接对话。
+ * 不预设写死的模型名，用户填写 API Key 后通过 /models 获取实时模型列表并选择。
  */
 export const PRESET_PROVIDERS: PresetProvider[] = [
   {
     presetKey: 'deepseek',
     name: 'DeepSeek',
     baseUrl: 'https://api.deepseek.com/v1',
-    modelName: 'deepseek-chat',
-    models: ['deepseek-chat', 'deepseek-reasoner'],
     docsHint: 'platform.deepseek.com/api_keys',
     badge: 'DS',
     badgeBg: '#e8f0ff',
@@ -30,8 +26,6 @@ export const PRESET_PROVIDERS: PresetProvider[] = [
     presetKey: 'volcengine',
     name: '火山引擎',
     baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
-    modelName: 'doubao-seed-1-6-250615',
-    models: ['doubao-seed-1-6-250615', 'doubao-1-5-pro-32k-250115'],
     docsHint: 'console.volcengine.com/ark',
     badge: '火',
     badgeBg: '#e6f4ff',
@@ -41,8 +35,6 @@ export const PRESET_PROVIDERS: PresetProvider[] = [
     presetKey: 'minimax-cn',
     name: 'MiniMax CN',
     baseUrl: 'https://api.minimaxi.com/v1',
-    modelName: 'MiniMax-Text-01',
-    models: ['MiniMax-Text-01', 'MiniMax-M1'],
     docsHint: 'platform.minimaxi.com',
     badge: 'MM',
     badgeBg: '#fff1f0',
@@ -52,8 +44,6 @@ export const PRESET_PROVIDERS: PresetProvider[] = [
     presetKey: 'minimax-global',
     name: 'MiniMax Global',
     baseUrl: 'https://api.minimax.io/v1',
-    modelName: 'MiniMax-Text-01',
-    models: ['MiniMax-Text-01', 'MiniMax-M1'],
     docsHint: 'platform.minimax.io',
     badge: 'MM',
     badgeBg: '#fff1f0',
@@ -63,8 +53,6 @@ export const PRESET_PROVIDERS: PresetProvider[] = [
     presetKey: 'zhipu',
     name: '智谱 AI (GLM)',
     baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
-    modelName: 'glm-4-flash',
-    models: ['glm-4-flash', 'glm-4-plus', 'glm-4.6'],
     docsHint: 'open.bigmodel.cn/usercenter/apikeys',
     badge: 'Z',
     badgeBg: '#f1f5f9',
@@ -74,8 +62,6 @@ export const PRESET_PROVIDERS: PresetProvider[] = [
     presetKey: 'qwen',
     name: '阿里云 (通义千问)',
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    modelName: 'qwen-plus',
-    models: ['qwen-plus', 'qwen-turbo', 'qwen-max'],
     docsHint: 'dashscope.console.aliyun.com/apiKey',
     badge: '阿',
     badgeBg: '#fff7e6',
@@ -85,8 +71,6 @@ export const PRESET_PROVIDERS: PresetProvider[] = [
     presetKey: 'siliconflow',
     name: '硅基流动',
     baseUrl: 'https://api.siliconflow.cn/v1',
-    modelName: 'deepseek-ai/DeepSeek-V3',
-    models: ['deepseek-ai/DeepSeek-V3', 'Qwen/Qwen2.5-72B-Instruct'],
     docsHint: 'cloud.siliconflow.cn/account/ak',
     badge: '硅',
     badgeBg: '#f3e8ff',
@@ -96,8 +80,6 @@ export const PRESET_PROVIDERS: PresetProvider[] = [
     presetKey: 'zai',
     name: 'Z.ai',
     baseUrl: 'https://api.z.ai/api/paas/v4',
-    modelName: 'glm-4.6',
-    models: ['glm-4.6', 'glm-4.5'],
     docsHint: 'docs.z.ai',
     badge: 'Z',
     badgeBg: '#f1f5f9',
@@ -107,8 +89,6 @@ export const PRESET_PROVIDERS: PresetProvider[] = [
     presetKey: 'openrouter',
     name: 'OpenRouter',
     baseUrl: 'https://openrouter.ai/api/v1',
-    modelName: 'openai/gpt-4o-mini',
-    models: ['openai/gpt-4o-mini', 'anthropic/claude-3.5-sonnet'],
     docsHint: 'openrouter.ai/keys',
     badge: 'OR',
     badgeBg: '#f5e8ff',
@@ -118,8 +98,6 @@ export const PRESET_PROVIDERS: PresetProvider[] = [
     presetKey: 'moonshot',
     name: '月之暗面 (Kimi)',
     baseUrl: 'https://api.moonshot.cn/v1',
-    modelName: 'moonshot-v1-8k',
-    models: ['moonshot-v1-8k', 'moonshot-v1-32k'],
     docsHint: 'platform.moonshot.cn/console/api-keys',
     badge: 'K',
     badgeBg: '#f1f5f9',
@@ -129,8 +107,6 @@ export const PRESET_PROVIDERS: PresetProvider[] = [
     presetKey: 'kimi-global',
     name: 'Kimi Global',
     baseUrl: 'https://api.moonshot.ai/v1',
-    modelName: 'moonshot-v1-8k',
-    models: ['moonshot-v1-8k', 'moonshot-v1-32k'],
     docsHint: 'platform.moonshot.ai',
     badge: 'K',
     badgeBg: '#f1f5f9',
@@ -140,8 +116,6 @@ export const PRESET_PROVIDERS: PresetProvider[] = [
     presetKey: 'tencent',
     name: '腾讯云',
     baseUrl: 'https://api.hunyuan.cloud.tencent.com/v1',
-    modelName: 'hunyuan-turbos-latest',
-    models: ['hunyuan-turbos-latest', 'hunyuan-pro'],
     docsHint: 'cloud.tencent.com/document/product/1729',
     badge: '腾',
     badgeBg: '#e8f4ff',
@@ -151,8 +125,6 @@ export const PRESET_PROVIDERS: PresetProvider[] = [
     presetKey: 'openai',
     name: 'OpenAI',
     baseUrl: 'https://api.openai.com/v1',
-    modelName: 'gpt-4o-mini',
-    models: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini'],
     docsHint: 'platform.openai.com/api-keys',
     badge: 'AI',
     badgeBg: '#ecfdf5',
@@ -162,8 +134,6 @@ export const PRESET_PROVIDERS: PresetProvider[] = [
     presetKey: 'anthropic',
     name: 'Anthropic (Claude)',
     baseUrl: 'https://api.anthropic.com/v1',
-    modelName: 'claude-3-5-sonnet-latest',
-    models: ['claude-3-5-sonnet-latest', 'claude-3-5-haiku-latest'],
     docsHint: 'console.anthropic.com（使用 OpenAI 兼容端点）',
     badge: 'A',
     badgeBg: '#fef3c7',

@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useState} from 'react';
+import {useCallback, useEffect, useRef, useState} from 'react';
 import {
     ArrowLeft,
     Box,
@@ -10,12 +10,13 @@ import {
     Info,
     Link2,
     Plus,
-    Settings2,
+    RefreshCw,
     Trash2,
     X,
 } from 'lucide-react';
 import {api} from '../api/client';
-import type {ProviderView} from '../types/api';
+import type {ModelView, ProviderView} from '../types/api';
+import {providerLogo} from '../utils/providerLogos';
 import {API_FORMATS, PRESET_ORDER, presetMeta} from '../utils/providers';
 
 type View = 'list' | 'choose' | 'preset' | 'custom';
@@ -64,24 +65,109 @@ function PasswordField({
   );
 }
 
+function ModelCombobox({
+  value,
+  onChange,
+  options,
+  placeholder,
+  open,
+  onOpenChange,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  options: string[];
+  placeholder?: string;
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+}) {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const keyword = value.trim().toLowerCase();
+  const filtered = keyword ? options.filter((m) => m.toLowerCase().includes(keyword)) : options;
+
+  useEffect(() => {
+    if (!open) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) onOpenChange(false);
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    return () => document.removeEventListener('mousedown', onMouseDown);
+  }, [open, onOpenChange]);
+
+  return (
+    <div ref={wrapRef}>
+      <div className="relative">
+        <input
+          value={value}
+          onChange={(e) => {
+            onChange(e.target.value);
+            onOpenChange(true);
+          }}
+          onFocus={() => onOpenChange(true)}
+          placeholder={placeholder ?? '选择或输入模型 ID'}
+          autoComplete="off"
+          className={`${inputClass} pr-9`}
+        />
+        <button
+          type="button"
+          onClick={() => onOpenChange(!open)}
+          title="展开候选模型"
+          className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-600"
+        >
+          <ChevronDown className="h-4 w-4" />
+        </button>
+      </div>
+      {open && filtered.length > 0 && (
+        <div className="mt-1 max-h-44 overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-sm">
+          {filtered.map((m) => (
+            <button
+              key={m}
+              type="button"
+              onClick={() => {
+                onChange(m);
+                onOpenChange(false);
+              }}
+              className={`block w-full px-3 py-2 text-left text-xs hover:bg-slate-50 ${
+                m === value ? 'bg-blue-50 font-medium text-blue-700' : 'text-slate-700'
+              }`}
+            >
+              {m}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Footer({
   onReset,
+  onTest,
   onSubmit,
   submitLabel,
   busy,
+  testing,
 }: {
   onReset: () => void;
+  onTest: () => void;
   onSubmit: () => void;
   submitLabel: string;
   busy: boolean;
+  testing: boolean;
 }) {
   return (
-    <div className="flex items-center justify-between border-t border-slate-200 bg-white px-6 py-4">
+    <div className="flex items-center justify-between gap-4 border-t border-slate-200 bg-white px-6 py-4">
       <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
         <Info className="h-3.5 w-3.5 shrink-0" />
-        连通性测试会发起一次真实请求，会消耗少量模型 Token
+        测试连接会发起一次最小请求，消耗极少量 Token；保存本身不会请求模型
       </div>
-      <div className="flex items-center gap-2">
+      <div className="flex shrink-0 items-center gap-2">
+        <button
+          disabled={busy || testing}
+          onClick={onTest}
+          className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+        >
+          {testing ? '测试中...' : '测试连接'}
+        </button>
         <button
           onClick={onReset}
           className="rounded-lg bg-[#f4f5f7] px-4 py-2 text-xs font-medium text-slate-600 hover:bg-slate-200"
@@ -103,18 +189,25 @@ function Footer({
 export function ModelProviderSettings({ onClose }: { onClose: () => void }) {
   const [view, setView] = useState<View>('list');
   const [providers, setProviders] = useState<ProviderView[]>([]);
+  const [models, setModels] = useState<ModelView[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [presetModels, setPresetModels] = useState<string[]>([]);
+  const [customModels, setCustomModels] = useState<string[]>([]);
+  const [presetModelOpen, setPresetModelOpen] = useState(false);
+  const [customModelOpen, setCustomModelOpen] = useState(false);
 
-  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingModelId, setEditingModelId] = useState<string | null>(null);
+  const [editingProviderId, setEditingProviderId] = useState<string | null>(null);
   const [presetForm, setPresetForm] = useState({
     presetKey: 'deepseek',
     apiKey: '',
-    modelName: 'deepseek-chat',
+    modelName: '',
     displayName: '',
-    advanced: false,
   });
   const [customForm, setCustomForm] = useState({
     apiFormat: 'openai-chat',
@@ -123,13 +216,13 @@ export function ModelProviderSettings({ onClose }: { onClose: () => void }) {
     apiKey: '',
     modelName: '',
     displayName: '',
-    advanced: true,
   });
 
   const load = useCallback(async () => {
     const res = await api().providerList();
     setProviders(res.providers);
-    setActiveId(res.activeProviderId);
+    setModels(res.models);
+    setActiveId(res.activeModelId);
   }, []);
 
   useEffect(() => {
@@ -157,77 +250,219 @@ export function ModelProviderSettings({ onClose }: { onClose: () => void }) {
     }
   };
 
-  const openChoose = () => {
+  const runTest = async (input: {
+    baseUrl: string;
+    apiKey?: string;
+    modelName: string;
+    fullUrl?: boolean;
+    providerId?: string;
+  }) => {
+    setTesting(true);
     resetMessages();
-    setEditingId(null);
-    setView('choose');
+    try {
+      const { latencyMs } = await api().providerTest(input);
+      setNotice(`连接成功，耗时 ${latencyMs} ms`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setTesting(false);
+    }
   };
 
-  const openPresetForm = (presetKey: string, provider?: ProviderView) => {
+  const runFetchModels = async (input: {
+    baseUrl: string;
+    apiKey?: string;
+    fullUrl?: boolean;
+    providerId?: string;
+  }) => {
+    setFetchingModels(true);
     resetMessages();
-    const meta = presetMeta(presetKey);
-    const isEditing = Boolean(provider?.hasApiKey);
-    setEditingId(isEditing ? (provider?.id ?? null) : null);
-    setPresetForm({
-      presetKey,
-      apiKey: '',
-      modelName: provider?.modelName ?? meta.models[0] ?? '',
-      displayName: isEditing ? (provider?.name ?? '') : '',
-      advanced: false,
-    });
-    setView('preset');
+    try {
+      const list = await api().providerModels(input);
+      setNotice(`已获取 ${list.length} 个模型，可输入过滤后选择或直接输入模型 ID`);
+      return list;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      return null;
+    } finally {
+      setFetchingModels(false);
+    }
   };
 
-  const openCustomForm = (provider?: ProviderView) => {
-    resetMessages();
-    setEditingId(provider?.id ?? null);
-    setCustomForm({
-      apiFormat: provider?.apiFormat ?? 'openai-chat',
-      baseUrl: provider?.baseUrl ?? '',
-      fullUrl: provider?.fullUrl ?? false,
-      apiKey: '',
-      modelName: provider?.modelName ?? '',
-      displayName: provider?.isPreset ? '' : (provider?.name ?? ''),
-      advanced: true,
+  const fetchPresetModels = async () => {
+    const { presetKey, apiKey } = presetForm;
+    const target = providers.find((p) => p.isPreset && p.presetKey === presetKey);
+    if (!target) {
+      setError('未找到该渠道商');
+      return;
+    }
+    if (!editingModelId && !apiKey.trim() && !target.hasApiKey) {
+      setError('请输入 API 密钥');
+      return;
+    }
+    const list = await runFetchModels({
+      baseUrl: target.baseUrl,
+      fullUrl: target.fullUrl,
+      apiKey: apiKey.trim() || undefined,
+      providerId: target.id,
     });
-    setView('custom');
+    if (list) {
+      setPresetModels(list);
+      setPresetModelOpen(true);
+    }
   };
 
-  const switchPreset = (presetKey: string) => {
-    const meta = presetMeta(presetKey);
-    const existing = providers.find((p) => p.isPreset && p.presetKey === presetKey);
-    setPresetForm({
-      presetKey,
-      apiKey: '',
-      modelName: existing?.modelName ?? meta.models[0] ?? '',
-      displayName: '',
-      advanced: false,
+  const fetchCustomModels = async () => {
+    const { baseUrl, fullUrl, apiKey } = customForm;
+    if (!baseUrl.trim()) {
+      setError('请输入自定义请求地址');
+      return;
+    }
+    if (!editingProviderId && !apiKey.trim()) {
+      setError('请输入 API 密钥');
+      return;
+    }
+    const list = await runFetchModels({
+      baseUrl: baseUrl.trim(),
+      fullUrl,
+      apiKey: apiKey.trim() || undefined,
+      providerId: editingProviderId ?? undefined,
     });
+    if (list) {
+      setCustomModels(list);
+      setCustomModelOpen(true);
+    }
   };
 
-  const submitPreset = async () => {
-    const { presetKey, apiKey, modelName, displayName } = presetForm;
+  const testPreset = async () => {
+    const { presetKey, apiKey, modelName } = presetForm;
     if (!modelName.trim()) {
       setError('请选择模型');
       return;
     }
     const target = providers.find((p) => p.isPreset && p.presetKey === presetKey);
     if (!target) {
-      setError('未找到该服务商配置');
+      setError('未找到该渠道商');
       return;
     }
-    if (!editingId && !apiKey.trim()) {
+    if (!editingModelId && !apiKey.trim() && !target.hasApiKey) {
+      setError('请输入 API 密钥');
+      return;
+    }
+    await runTest({
+      baseUrl: target.baseUrl,
+      fullUrl: target.fullUrl,
+      apiKey: apiKey.trim() || undefined,
+      modelName: modelName.trim(),
+      providerId: target.id,
+    });
+  };
+
+  const testCustom = async () => {
+    const { baseUrl, fullUrl, apiKey, modelName } = customForm;
+    if (!baseUrl.trim()) {
+      setError('请输入自定义请求地址');
+      return;
+    }
+    if (!modelName.trim()) {
+      setError('请输入模型 ID');
+      return;
+    }
+    if (!editingProviderId && !apiKey.trim()) {
+      setError('请输入 API 密钥');
+      return;
+    }
+    await runTest({
+      baseUrl: baseUrl.trim(),
+      fullUrl,
+      apiKey: apiKey.trim() || undefined,
+      modelName: modelName.trim(),
+      providerId: editingProviderId ?? undefined,
+    });
+  };
+
+  const openChoose = () => {
+    resetMessages();
+    setEditingModelId(null);
+    setEditingProviderId(null);
+    setView('choose');
+  };
+
+  /** model 传入时表示编辑已有模型；否则为该渠道商新增一款模型 */
+  const openPresetForm = (presetKey: string, model?: ModelView) => {
+    resetMessages();
+    setEditingModelId(model?.id ?? null);
+    setEditingProviderId(null);
+    setPresetModels([]);
+    setPresetModelOpen(false);
+    setPresetForm({
+      presetKey,
+      apiKey: '',
+      modelName: model?.modelName ?? '',
+      displayName: model?.displayName ?? '',
+    });
+    setView('preset');
+  };
+
+  /** model 传入时编辑自定义模型，否则新建自定义模型 */
+  const openCustomForm = (model?: ModelView) => {
+    resetMessages();
+    const owner = model ? providers.find((p) => p.id === model.providerId) : undefined;
+    setEditingModelId(model?.id ?? null);
+    setEditingProviderId(owner?.id ?? null);
+    setCustomModels([]);
+    setCustomModelOpen(false);
+    setCustomForm({
+      apiFormat: owner?.apiFormat ?? 'openai-chat',
+      baseUrl: owner?.baseUrl ?? '',
+      fullUrl: owner?.fullUrl ?? false,
+      apiKey: '',
+      modelName: model?.modelName ?? '',
+      displayName: model?.displayName ?? '',
+    });
+    setView('custom');
+  };
+
+  const switchPreset = (presetKey: string) => {
+    setPresetModels([]);
+    setPresetModelOpen(false);
+    setPresetForm({ presetKey, apiKey: '', modelName: '', displayName: '' });
+  };
+
+  const submitPreset = async () => {
+    const { presetKey, apiKey, modelName, displayName } = presetForm;
+    if (!modelName.trim()) {
+      setError('请选择或输入模型 ID');
+      return;
+    }
+    const target = providers.find((p) => p.isPreset && p.presetKey === presetKey);
+    if (!target) {
+      setError('未找到该渠道商');
+      return;
+    }
+    if (!editingModelId && !apiKey.trim() && !target.hasApiKey) {
       setError('请输入 API 密钥');
       return;
     }
     const ok = await run(async () => {
-      await api().providerUpdate(target.id, {
-        ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
-        modelName: modelName.trim(),
-        name: displayName.trim() || modelName.trim(),
-      });
-      await api().providerSetActive(target.id);
-    }, `已保存并启用 ${target.name}`);
+      // 只更新渠道商密钥，渠道商名称始终保持不变
+      if (apiKey.trim()) await api().providerUpdate(target.id, { apiKey: apiKey.trim() });
+      let modelId = editingModelId;
+      if (editingModelId) {
+        await api().modelUpdate(editingModelId, {
+          modelName: modelName.trim(),
+          displayName: displayName.trim(),
+        });
+      } else {
+        const created = await api().modelCreate({
+          providerId: target.id,
+          modelName: modelName.trim(),
+          displayName: displayName.trim(),
+        });
+        modelId = created.id;
+      }
+      if (modelId) await api().modelSetActive(modelId);
+    }, `已保存并启用 ${target.name} 的模型`);
     if (ok) {
       setView('list');
       setPresetForm((f) => ({ ...f, apiKey: '' }));
@@ -244,42 +479,51 @@ export function ModelProviderSettings({ onClose }: { onClose: () => void }) {
       setError('请输入模型 ID');
       return;
     }
-    if (!editingId && !apiKey.trim()) {
+    if (!editingProviderId && !apiKey.trim()) {
       setError('请输入 API 密钥');
       return;
     }
-    const name = displayName.trim() || modelName.trim();
     const ok = await run(async () => {
-      let id = editingId;
-      if (editingId) {
-        await api().providerUpdate(editingId, {
-          name,
+      let providerId = editingProviderId;
+      if (providerId) {
+        await api().providerUpdate(providerId, {
           baseUrl: baseUrl.trim(),
-          modelName: modelName.trim(),
           apiFormat,
           fullUrl,
           ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
         });
       } else {
         const created = await api().providerCreate({
-          name,
           baseUrl: baseUrl.trim(),
-          modelName: modelName.trim(),
           apiKey: apiKey.trim(),
           apiFormat,
           fullUrl,
         });
-        id = created.id;
+        providerId = created.id;
       }
-      if (id) await api().providerSetActive(id);
-    }, '已保存并启用自定义模型');
+      let modelId = editingModelId;
+      if (editingModelId) {
+        await api().modelUpdate(editingModelId, {
+          modelName: modelName.trim(),
+          displayName: displayName.trim(),
+        });
+      } else if (providerId) {
+        const createdModel = await api().modelCreate({
+          providerId,
+          modelName: modelName.trim(),
+          displayName: displayName.trim(),
+        });
+        modelId = createdModel.id;
+      }
+      if (modelId) await api().modelSetActive(modelId);
+    }, '已保存并启用模型');
     if (ok) {
       setView('list');
       setCustomForm((f) => ({ ...f, apiKey: '' }));
     }
   };
 
-  const configured = providers.filter((p) => p.hasApiKey);
+  const configured = models.filter((m) => m.hasApiKey);
   const presetProviders = providers
     .filter((p) => p.isPreset)
     .sort((a, b) => PRESET_ORDER.indexOf(a.presetKey ?? '') - PRESET_ORDER.indexOf(b.presetKey ?? ''));
@@ -342,7 +586,7 @@ export function ModelProviderSettings({ onClose }: { onClose: () => void }) {
                     <Box className="h-5 w-5" />
                   </div>
                   <p className="mt-3 text-xs font-medium text-slate-600">还没有可用的模型</p>
-                  <p className="mt-1 text-[11px] text-slate-400">选择服务商或添加自定义模型，填入 API Key 即可开始对话</p>
+                  <p className="mt-1 text-[11px] text-slate-400">选择渠道商或添加自定义渠道，获取模型列表后即可添加模型</p>
                   <button
                     onClick={openChoose}
                     className="mt-4 rounded-lg bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800"
@@ -352,25 +596,29 @@ export function ModelProviderSettings({ onClose }: { onClose: () => void }) {
                 </div>
               ) : (
                 <div className="space-y-2.5">
-                  {configured.map((p) => {
-                    const meta = presetMeta(p.presetKey);
-                    const isActive = activeId === p.id;
+                  {configured.map((m) => {
+                    const meta = presetMeta(m.presetKey);
+                    const logo = providerLogo(m.presetKey);
+                    const isActive = activeId === m.id;
                     return (
                       <div
-                        key={p.id}
+                        key={m.id}
                         className={`flex items-center gap-3 rounded-lg border p-3.5 ${
                           isActive ? 'border-blue-300 bg-blue-50/40' : 'border-slate-200 bg-white'
                         }`}
                       >
                         <div
-                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-xs font-bold"
+                          className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg text-xs font-bold"
                           style={{ backgroundColor: meta.badgeBg, color: meta.badgeColor }}
                         >
-                          {p.isPreset ? meta.badge : '自'}
+                          {logo ? (
+                            <img src={logo} alt={m.providerName} className="h-full w-full object-contain" />
+                          ) : (m.presetKey ? meta.badge : '自')}
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2">
-                            <span className="truncate text-xs font-semibold text-slate-800">{p.name}</span>
+                            <span className="truncate text-xs font-semibold text-slate-800">{m.name}</span>
+                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">{m.providerName}</span>
                             {isActive && (
                               <span className="flex items-center gap-0.5 rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-medium text-blue-700">
                                 <Check className="h-3 w-3" /> 当前使用
@@ -378,32 +626,30 @@ export function ModelProviderSettings({ onClose }: { onClose: () => void }) {
                             )}
                           </div>
                           <div className="mt-0.5 truncate text-[11px] text-slate-400">
-                            {p.modelName} · {p.baseUrl} · {p.apiKeyMasked}
+                            {m.modelName} · {m.baseUrl} · {m.apiKeyMasked}
                           </div>
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5">
                           {!isActive && (
                             <button
-                              onClick={() => void run(() => api().providerSetActive(p.id), `已启用 ${p.name}`)}
+                              onClick={() => void run(() => api().modelSetActive(m.id), `已启用 ${m.name}`)}
                               className="rounded-md border border-slate-200 px-2.5 py-1.5 text-[11px] text-slate-600 hover:bg-slate-50"
                             >
                               设为当前
                             </button>
                           )}
                           <button
-                            onClick={() => (p.isPreset ? openPresetForm(p.presetKey ?? '', p) : openCustomForm(p))}
+                            onClick={() => (m.presetKey ? openPresetForm(m.presetKey, m) : openCustomForm(m))}
                             className="rounded-md border border-slate-200 px-2.5 py-1.5 text-[11px] text-slate-600 hover:bg-slate-50"
                           >
                             编辑
                           </button>
-                          {!p.isPreset && (
-                            <button
-                              onClick={() => void run(() => api().providerDelete(p.id), '已删除模型')}
-                              className="rounded-md p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          )}
+                          <button
+                            onClick={() => void run(() => api().modelDelete(m.id), '已删除模型')}
+                            className="rounded-md p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
                         </div>
                       </div>
                     );
@@ -411,23 +657,26 @@ export function ModelProviderSettings({ onClose }: { onClose: () => void }) {
                 </div>
               )}
 
-              {presetProviders.length > 0 && (
+              {providers.length > 0 && (
                 <div className="mt-6">
-                  <p className="mb-2 text-[11px] font-medium text-slate-400">支持的服务商</p>
+                  <p className="mb-2 text-[11px] font-medium text-slate-400">渠道商（同一渠道商可添加多款模型）</p>
                   <div className="flex flex-wrap gap-2">
                     {presetProviders.map((p) => {
                       const meta = presetMeta(p.presetKey);
+                      const logo = providerLogo(p.presetKey);
                       return (
                         <button
                           key={p.id}
-                          onClick={() => openPresetForm(p.presetKey ?? '', p)}
+                          onClick={() => openPresetForm(p.presetKey ?? '')}
                           className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] text-slate-600 hover:border-blue-300 hover:text-blue-600"
                         >
                           <span
-                            className="flex h-4 w-4 items-center justify-center rounded text-[9px] font-bold"
+                            className="flex h-4 w-4 items-center justify-center overflow-hidden rounded text-[9px] font-bold"
                             style={{ backgroundColor: meta.badgeBg, color: meta.badgeColor }}
                           >
-                            {meta.badge}
+                            {logo ? (
+                              <img src={logo} alt={p.name} className="h-full w-full object-contain" />
+                            ) : meta.badge}
                           </span>
                           {p.name}
                         </button>
@@ -443,7 +692,7 @@ export function ModelProviderSettings({ onClose }: { onClose: () => void }) {
           </>
         )}
 
-        {/* 视图 2：添加模型选择页（参考图 1） */}
+        {/* 视图 2：添加模型选择页 */}
         {view === 'choose' && (
           <div className="flex-1 overflow-y-auto px-6 py-5">
             <button
@@ -453,24 +702,27 @@ export function ModelProviderSettings({ onClose }: { onClose: () => void }) {
               <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-white text-slate-700 shadow-sm">
                 <Box className="h-4 w-4" />
               </div>
-              <span className="text-sm font-medium text-slate-800">自定义模型</span>
+              <span className="text-sm font-medium text-slate-800">自定义渠道</span>
               <ChevronRight className="ml-auto h-4 w-4 text-slate-400" />
             </button>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               {presetProviders.map((p) => {
                 const meta = presetMeta(p.presetKey);
+                const logo = providerLogo(p.presetKey);
                 return (
                   <button
                     key={p.id}
-                    onClick={() => openPresetForm(p.presetKey ?? '', p)}
+                    onClick={() => openPresetForm(p.presetKey ?? '')}
                     className="flex items-center gap-3 rounded-lg bg-[#f4f5f7] px-4 py-3 text-left transition hover:bg-slate-200/70"
                   >
                     <div
-                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white text-xs font-bold shadow-sm"
+                      className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-white text-xs font-bold shadow-sm"
                       style={{ color: meta.badgeColor }}
                     >
-                      {meta.badge}
+                      {logo ? (
+                        <img src={logo} alt={p.name} className="h-full w-full object-contain" />
+                      ) : meta.badge}
                     </div>
                     <span className="text-xs font-medium text-slate-800">{p.name}</span>
                     <ChevronRight className="ml-auto h-4 w-4 text-slate-400" />
@@ -481,7 +733,7 @@ export function ModelProviderSettings({ onClose }: { onClose: () => void }) {
           </div>
         )}
 
-        {/* 视图 3：通过服务商添加（参考图 2） */}
+        {/* 视图 3：通过预设服务商添加/编辑模型 */}
         {view === 'preset' && (
           <>
             <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
@@ -491,6 +743,7 @@ export function ModelProviderSettings({ onClose }: { onClose: () => void }) {
                   <select
                     value={presetForm.presetKey}
                     onChange={(e) => switchPreset(e.target.value)}
+                    disabled={Boolean(editingModelId)}
                     className={selectClass}
                   >
                     {presetProviders.map((p) => (
@@ -511,28 +764,33 @@ export function ModelProviderSettings({ onClose }: { onClose: () => void }) {
                 <PasswordField
                   value={presetForm.apiKey}
                   onChange={(v) => setPresetForm({ ...presetForm, apiKey: v })}
-                  placeholder={editingId ? '留空表示不修改已保存的密钥' : '请输入 API Key'}
+                  placeholder={editingModelId ? '留空表示不修改已保存的密钥' : '请输入 API Key'}
                 />
               </div>
 
               <div>
-                <Label required>模型</Label>
-                <div className="relative">
-                  <select
-                    value={presetForm.modelName}
-                    onChange={(e) => setPresetForm({ ...presetForm, modelName: e.target.value })}
-                    className={selectClass}
+                <div className="mb-2 flex items-center justify-between">
+                  <Label required>模型</Label>
+                  <button
+                    type="button"
+                    disabled={fetchingModels}
+                    onClick={() => void fetchPresetModels()}
+                    className="flex items-center gap-1 text-[11px] font-medium text-blue-600 hover:text-blue-700 disabled:opacity-50"
                   >
-                    <option value="">选择模型</option>
-                    {presetMetaNow.models.map((m) => (
-                      <option key={m} value={m}>{m}</option>
-                    ))}
-                    {presetForm.modelName && !presetMetaNow.models.includes(presetForm.modelName) && (
-                      <option value={presetForm.modelName}>{presetForm.modelName}</option>
-                    )}
-                  </select>
-                  <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <RefreshCw className={`h-3 w-3 ${fetchingModels ? 'animate-spin' : ''}`} />
+                    {fetchingModels ? '获取中...' : '获取模型列表'}
+                  </button>
                 </div>
+                <ModelCombobox
+                  value={presetForm.modelName}
+                  onChange={(v) => setPresetForm((f) => ({ ...f, modelName: v }))}
+                  options={presetModels}
+                  open={presetModelOpen}
+                  onOpenChange={setPresetModelOpen}
+                />
+                <p className="mt-1.5 text-[11px] text-slate-400">
+                  填入 API 密钥后可获取该服务商的实时模型列表，输入文字过滤后选择，也可直接手动输入模型 ID
+                </p>
               </div>
 
               <div>
@@ -552,34 +810,23 @@ export function ModelProviderSettings({ onClose }: { onClose: () => void }) {
                 </div>
               </div>
 
-              <div className="border-t border-slate-100 pt-4">
-                <button
-                  onClick={() => setPresetForm({ ...presetForm, advanced: !presetForm.advanced })}
-                  className="flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900"
-                >
-                  <Settings2 className="h-3.5 w-3.5" /> 高级配置
-                  <ChevronRight className={`h-3.5 w-3.5 transition ${presetForm.advanced ? 'rotate-90' : ''}`} />
-                </button>
-                {presetForm.advanced && (
-                  <div className="mt-3 rounded-lg bg-slate-50 p-3 text-[11px] text-slate-500">
-                    请求地址：{providers.find((p) => p.isPreset && p.presetKey === presetForm.presetKey)?.baseUrl}
-                    <p className="mt-1 text-slate-400">如需修改请求地址或 API 格式，请使用「自定义模型」。</p>
-                  </div>
-                )}
-              </div>
             </div>
             <Footer
-              onReset={() =>
-                setPresetForm({ presetKey: 'deepseek', apiKey: '', modelName: 'deepseek-chat', displayName: '', advanced: false })
-              }
+              onReset={() => {
+                setPresetModels([]);
+                setPresetModelOpen(false);
+                setPresetForm({ presetKey: 'deepseek', apiKey: '', modelName: '', displayName: '' });
+              }}
+              onTest={() => void testPreset()}
               onSubmit={() => void submitPreset()}
-              submitLabel={editingId ? '保存模型' : '添加模型'}
-              busy={busy}
+              submitLabel={editingModelId ? '保存模型' : '添加模型'}
+              busy={busy || fetchingModels}
+              testing={testing}
             />
           </>
         )}
 
-        {/* 视图 4：自定义模型（参考图 3 / 图 4） */}
+        {/* 视图 4：自定义渠道与模型 */}
         {view === 'custom' && (
           <>
             <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
@@ -601,54 +848,67 @@ export function ModelProviderSettings({ onClose }: { onClose: () => void }) {
                 </div>
               </div>
 
-              {customForm.advanced && (
-                <div>
-                  <div className="mb-2 flex items-center justify-between">
-                    <Label required>自定义请求地址</Label>
-                    <div className="flex items-center gap-1.5 text-xs text-slate-600">
-                      <Link2 className="h-3.5 w-3.5" /> 完整 URL
-                      <button
-                        type="button"
-                        onClick={() => setCustomForm({ ...customForm, fullUrl: !customForm.fullUrl })}
-                        className={`relative h-4 w-8 rounded-full transition ${customForm.fullUrl ? 'bg-slate-900' : 'bg-slate-300'}`}
-                      >
-                        <span
-                          className={`absolute top-0.5 h-3 w-3 rounded-full bg-white transition ${
-                            customForm.fullUrl ? 'left-4' : 'left-0.5'
-                          }`}
-                        />
-                      </button>
-                    </div>
+              <div>
+                <div className="mb-2 flex items-center justify-between">
+                  <Label required>自定义请求地址</Label>
+                  <div className="flex items-center gap-1.5 text-xs text-slate-600">
+                    <Link2 className="h-3.5 w-3.5" /> 完整 URL
+                    <button
+                      type="button"
+                      onClick={() => setCustomForm({ ...customForm, fullUrl: !customForm.fullUrl })}
+                      className={`relative h-4 w-8 rounded-full transition ${customForm.fullUrl ? 'bg-slate-900' : 'bg-slate-300'}`}
+                    >
+                      <span
+                        className={`absolute top-0.5 h-3 w-3 rounded-full bg-white transition ${
+                          customForm.fullUrl ? 'left-4' : 'left-0.5'
+                        }`}
+                      />
+                    </button>
                   </div>
-                  <p className="mb-2 text-[11px] leading-relaxed text-slate-400">
-                    请填写兼容 OpenAI API 的服务端点地址，不要以斜杠结尾。{customForm.fullUrl ? '' : '/chat/completions 将会被补充到你填写的地址末尾。'}
-                  </p>
-                  <input
-                    value={customForm.baseUrl}
-                    onChange={(e) => setCustomForm({ ...customForm, baseUrl: e.target.value })}
-                    placeholder="例如：https://api.openai.com/v1"
-                    className={inputClass}
-                  />
                 </div>
-              )}
+                <p className="mb-2 text-[11px] leading-relaxed text-slate-400">
+                  请填写兼容 OpenAI API 的服务端点地址，不要以斜杠结尾。{customForm.fullUrl ? '' : '/chat/completions 将会被补充到你填写的地址末尾。'}
+                </p>
+                <input
+                  value={customForm.baseUrl}
+                  onChange={(e) => setCustomForm({ ...customForm, baseUrl: e.target.value })}
+                  placeholder="例如：https://api.openai.com/v1"
+                  className={inputClass}
+                />
+              </div>
 
               <div>
                 <Label required>API 密钥</Label>
                 <PasswordField
                   value={customForm.apiKey}
                   onChange={(v) => setCustomForm({ ...customForm, apiKey: v })}
-                  placeholder={editingId ? '留空表示不修改已保存的密钥' : '请输入 API Key'}
+                  placeholder={editingProviderId ? '留空表示不修改已保存的密钥' : '请输入 API Key'}
                 />
               </div>
 
               <div>
-                <Label required>模型 ID</Label>
-                <input
+                <div className="mb-2 flex items-center justify-between">
+                  <Label required>模型 ID</Label>
+                  <button
+                    type="button"
+                    disabled={fetchingModels}
+                    onClick={() => void fetchCustomModels()}
+                    className="flex items-center gap-1 text-[11px] font-medium text-blue-600 hover:text-blue-700 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${fetchingModels ? 'animate-spin' : ''}`} />
+                    {fetchingModels ? '获取中...' : '获取模型列表'}
+                  </button>
+                </div>
+                <ModelCombobox
                   value={customForm.modelName}
-                  onChange={(e) => setCustomForm({ ...customForm, modelName: e.target.value })}
-                  placeholder="输入模型 ID"
-                  className={inputClass}
+                  onChange={(v) => setCustomForm((f) => ({ ...f, modelName: v }))}
+                  options={customModels}
+                  open={customModelOpen}
+                  onOpenChange={setCustomModelOpen}
                 />
+                <p className="mt-1.5 text-[11px] text-slate-400">
+                  填入请求地址与 API 密钥后可获取模型列表，输入文字过滤后选择，也可直接手动输入模型 ID
+                </p>
               </div>
 
               <div>
@@ -668,18 +928,11 @@ export function ModelProviderSettings({ onClose }: { onClose: () => void }) {
                 </div>
               </div>
 
-              <div className="border-t border-slate-100 pt-4">
-                <button
-                  onClick={() => setCustomForm({ ...customForm, advanced: !customForm.advanced })}
-                  className="flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900"
-                >
-                  <Settings2 className="h-3.5 w-3.5" /> 高级配置
-                  <ChevronRight className={`h-3.5 w-3.5 transition ${customForm.advanced ? 'rotate-90' : ''}`} />
-                </button>
-              </div>
             </div>
             <Footer
-              onReset={() =>
+              onReset={() => {
+                setCustomModels([]);
+                setCustomModelOpen(false);
                 setCustomForm({
                   apiFormat: 'openai-chat',
                   baseUrl: '',
@@ -687,12 +940,13 @@ export function ModelProviderSettings({ onClose }: { onClose: () => void }) {
                   apiKey: '',
                   modelName: '',
                   displayName: '',
-                  advanced: true,
-                })
-              }
+                });
+              }}
+              onTest={() => void testCustom()}
               onSubmit={() => void submitCustom()}
-              submitLabel={editingId ? '保存模型' : '添加模型'}
-              busy={busy}
+              submitLabel={editingModelId ? '保存模型' : '添加模型'}
+              busy={busy || fetchingModels}
+              testing={testing}
             />
           </>
         )}

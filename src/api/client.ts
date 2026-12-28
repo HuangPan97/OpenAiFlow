@@ -29,11 +29,11 @@ export async function sendChat(input: {
   workflowId: string;
   message: string;
   recording?: RecordingLog | null;
-  providerId?: string;
+  modelId?: string;
 }): Promise<ChatResult> {
   return api().aiChat({
     workflowId: input.workflowId,
-    providerId: input.providerId,
+    modelId: input.modelId,
     message: input.message,
     recording: input.recording,
   });

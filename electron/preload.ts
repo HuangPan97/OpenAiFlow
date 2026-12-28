@@ -24,7 +24,12 @@ const api: IpcApi = {
   providerUpdate: (id, patch) => invoke('provider:update', id, patch),
   providerCreate: (input) => invoke('provider:create', input),
   providerDelete: (id) => invoke('provider:delete', id),
-  providerSetActive: (id) => invoke('provider:setActive', id),
+  modelCreate: (input) => invoke('model:create', input),
+  modelUpdate: (id, patch) => invoke('model:update', id, patch),
+  modelDelete: (id) => invoke('model:delete', id),
+  modelSetActive: (id) => invoke('model:setActive', id),
+  providerTest: (input) => invoke('provider:test', input),
+  providerModels: (input) => invoke('provider:models', input),
 
   variableList: (workflowId) => invoke('variable:list', workflowId),
   variableUpsert: (input) => invoke('variable:upsert', input),

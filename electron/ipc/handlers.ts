@@ -5,10 +5,15 @@ import {fileURLToPath} from 'node:url';
 import {chatWithAI} from '../services/aiService.js';
 import {executeWorkflow} from '../services/executionService.js';
 import {
-  createCustomProvider,
-  deleteCustomProvider,
+  createModel,
+  createProvider,
+  deleteModel,
+  deleteProvider,
+  fetchProviderModels,
   listProviders,
-  setActiveProvider,
+  setActiveModel,
+  testProviderConnection,
+  updateModel,
   updateProvider,
 } from '../services/providerService.js';
 import {db} from '../context.js';
@@ -134,12 +139,17 @@ export function registerIpcHandlers(): void {
   register('workflow:delete', (id) => deleteWorkflow(String(id)));
   register('workflow:clearChat', (id) => clearChatMessages(String(id)));
 
-  // 模型提供商（密钥仅在主进程解密）
+  // 渠道商与模型（密钥仅在主进程解密）
   register('provider:list', () => listProviders());
   register('provider:update', (id, patch) => updateProvider(String(id), patch as never));
-  register('provider:create', (input) => createCustomProvider(input as never));
-  register('provider:delete', (id) => deleteCustomProvider(String(id)));
-  register('provider:setActive', (id) => setActiveProvider(String(id)));
+  register('provider:create', (input) => createProvider(input as never));
+  register('provider:delete', (id) => deleteProvider(String(id)));
+  register('model:create', (input) => createModel(input as never));
+  register('model:update', (id, patch) => updateModel(String(id), patch as never));
+  register('model:delete', (id) => deleteModel(String(id)));
+  register('model:setActive', (id) => setActiveModel(String(id)));
+  register('provider:test', (input) => testProviderConnection(input as never));
+  register('provider:models', (input) => fetchProviderModels(input as never));
 
   // 环境变量
   register('variable:list', (workflowId) =>

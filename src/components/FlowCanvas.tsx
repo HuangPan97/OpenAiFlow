@@ -29,6 +29,11 @@ interface Props {
   fitViewToken?: number;
 }
 
+/** 缩小下限足够小，保证长流程也能通过缩放/适应视图展示全部节点 */
+const MIN_ZOOM = 0.02;
+const FIT_OPTIONS = { padding: 0.15, maxZoom: 1, duration: 250 };
+const ARIA_LABELS = { 'controls.fitView.ariaLabel': '展示全部节点（适应视图）' };
+
 export function FlowCanvas({
   nodes,
   edges,
@@ -39,13 +44,21 @@ export function FlowCanvas({
   onNodeClick,
   fitViewToken,
 }: Props) {
-  const { screenToFlowPosition, fitView } = useReactFlow();
+  const { screenToFlowPosition, fitView, setViewport } = useReactFlow();
+
+  const fitAllNodes = useCallback(() => {
+    if (nodes.length === 0) {
+      void setViewport({ x: 40, y: 40, zoom: 1 }, { duration: 250 });
+      return;
+    }
+    void fitView(FIT_OPTIONS);
+  }, [fitView, nodes.length, setViewport]);
 
   useEffect(() => {
     if (!fitViewToken) return;
-    const id = requestAnimationFrame(() => void fitView({ padding: 0.2, duration: 250 }));
+    const id = requestAnimationFrame(() => fitAllNodes());
     return () => cancelAnimationFrame(id);
-  }, [fitViewToken, fitView]);
+  }, [fitViewToken, fitAllNodes]);
 
   const onDragOver = useCallback((event: React.DragEvent) => {
     event.preventDefault();
@@ -78,13 +91,22 @@ export function FlowCanvas({
         onDragOver={onDragOver}
         nodeTypes={nodeTypes}
         fitView
+        fitViewOptions={FIT_OPTIONS}
+        minZoom={MIN_ZOOM}
+        maxZoom={2}
+        ariaLabelConfig={ARIA_LABELS}
         deleteKeyCode={['Backspace', 'Delete']}
         proOptions={{ hideAttribution: true }}
         connectionLineStyle={{ stroke: '#3b82f6', strokeWidth: 2 }}
         defaultEdgeOptions={{ type: 'smoothstep' }}
       >
         <Background variant={BackgroundVariant.Dots} gap={18} size={1} color="#d5d9e0" />
-        <Controls />
+        <Controls
+          fitViewOptions={FIT_OPTIONS}
+          onFitView={() => {
+            if (nodes.length === 0) void setViewport({ x: 40, y: 40, zoom: 1 }, { duration: 250 });
+          }}
+        />
         <MiniMap
           pannable
           zoomable

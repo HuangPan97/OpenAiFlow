@@ -146,9 +146,6 @@ export class ModelProvider {
   @Column('text')
   baseUrl!: string;
 
-  @Column('text')
-  modelName!: string;
-
   /** 所有 API Key 均使用 AES-256-GCM 加密存储 */
   @Column('text', { nullable: true })
   apiKeyEncrypted!: string | null;
@@ -163,6 +160,33 @@ export class ModelProvider {
   /** 是否由用户填写完整请求地址（含 /chat/completions） */
   @Column('integer', { default: 0 })
   fullUrl!: number;
+
+  @CreateDateColumn()
+  createdAt!: Date;
+
+  @UpdateDateColumn()
+  updatedAt!: Date;
+}
+
+/** 渠道商下的单个模型配置：一个渠道商可有多款模型 */
+@Entity('ModelConfigs')
+export class ModelConfig {
+  @PrimaryColumn('text')
+  id!: string;
+
+  @Column('text')
+  providerId!: string;
+
+  @ManyToOne(() => ModelProvider, { onDelete: 'CASCADE' })
+  @JoinColumn({ name: 'providerId' })
+  provider!: ModelProvider;
+
+  @Column('text')
+  modelName!: string;
+
+  /** 模型展示名称，为空时界面展示 modelName */
+  @Column('text', { nullable: true })
+  displayName!: string | null;
 
   @CreateDateColumn()
   createdAt!: Date;

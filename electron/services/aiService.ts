@@ -29,11 +29,11 @@ export interface ChatResult {
  */
 export async function chatWithAI(input: {
   workflowId: string;
-  providerId?: string;
+  modelId?: string;
   message: string;
   recording?: RecordingLog | null;
 }): Promise<ChatResult> {
-  const provider = await getDecryptedProvider(input.providerId);
+  const provider = await getDecryptedProvider(input.modelId);
   // OpenAI SDK 会自动追加 /chat/completions；完整 URL 模式下去掉该后缀避免重复拼接
   const requestBaseUrl = provider.fullUrl
     ? provider.baseUrl.replace(/\/chat\/completions\/?$/i, '')

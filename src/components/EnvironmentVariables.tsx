@@ -437,8 +437,9 @@ export function EnvironmentVariables({
             <div>
               <h2 className="text-base font-semibold text-slate-900">环境变量</h2>
               <p className="mt-1 text-xs text-slate-500">
-                在节点输入框中使用 <code className="rounded bg-slate-100 px-1 py-0.5 text-blue-600">{'{{变量名}}'}</code>{' '}
-                引用；同名时<span className="font-medium text-slate-700">流程专属优先于全局</span>，密码类型加密存储并脱敏显示
+                环境变量仅手动配置（AI 生成流程不会自动创建）；在节点中使用{' '}
+                <code className="rounded bg-slate-100 px-1 py-0.5 text-blue-600">{'{{变量名}}'}</code>{' '}
+                引用，同名时<span className="font-medium text-slate-700">流程专属优先于全局</span>，密码类型加密存储并脱敏显示
               </p>
             </div>
           </div>
@@ -457,8 +458,9 @@ export function EnvironmentVariables({
             <div>
               <h2 className="text-base font-semibold text-slate-900">环境变量</h2>
               <p className="mt-1 text-xs text-slate-500">
-                在节点输入框中使用 <code className="rounded bg-slate-100 px-1 py-0.5 text-blue-600">{'{{变量名}}'}</code>{' '}
-                引用；同名时<span className="font-medium text-slate-700">流程专属优先于全局</span>，密码类型加密存储并脱敏显示
+                环境变量仅手动配置（AI 生成流程不会自动创建）；在节点中使用{' '}
+                <code className="rounded bg-slate-100 px-1 py-0.5 text-blue-600">{'{{变量名}}'}</code>{' '}
+                引用，同名时<span className="font-medium text-slate-700">流程专属优先于全局</span>，密码类型加密存储并脱敏显示
               </p>
             </div>
             <button onClick={onClose} className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700">

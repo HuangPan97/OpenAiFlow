@@ -139,8 +139,8 @@ export function RunVariablesDialog({
             <div>
               <h3 className="text-sm font-semibold text-slate-900">执行变量确认</h3>
               <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
-                流程「{workflowName ?? '当前流程'}」的所有输入/选择变量如下。右侧可直接使用默认值（缺省为录制时输入的值），
-                或点击小按钮切换为引用已有的全局 / 流程环境变量；本次映射会自动记住，下次执行可少改变量。
+                流程「{workflowName ?? '当前流程'}」的所有输入/选择变量如下。默认沿用上一次执行的输入（首次执行为录制时传入的值），
+                本次输入会自动记住供下次使用；环境变量需自行手动配置，也可点击小按钮切换为引用已有环境变量。
               </p>
             </div>
           </div>
@@ -189,7 +189,7 @@ export function RunVariablesDialog({
                     </div>
                     {existing?.hasValue && (
                       <p className="mt-1 truncate text-[10px] text-slate-400">
-                        当前默认：{existing.displayValue}
+                        已配置环境变量：{existing.displayValue}
                       </p>
                     )}
                   </div>

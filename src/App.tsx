@@ -24,6 +24,7 @@ import {
     Settings2,
     Trash2,
     Workflow as WorkflowIcon,
+    X,
 } from 'lucide-react';
 import {api, sendChat} from './api/client';
 import {AppSettings} from './components/AppSettings';
@@ -43,7 +44,7 @@ import type {
     ExecutionLog,
     ExecutionRuntime,
     ExportedFlow,
-    ProviderView,
+    ModelView,
     RecordingLog,
     RecordingStep,
     VariableView,
@@ -58,8 +59,8 @@ export default function App() {
   const [view, setView] = useState<'manager' | 'editor'>('manager');
   const [managerTab, setManagerTab] = useState<'workflows' | 'variables' | 'settings'>('workflows');
   const [workflows, setWorkflows] = useState<WorkflowSummary[]>([]);
-  const [providers, setProviders] = useState<ProviderView[]>([]);
-  const [activeProviderId, setActiveProviderId] = useState<string | null>(null);
+  const [models, setModels] = useState<ModelView[]>([]);
+  const [activeModelId, setActiveModelId] = useState<string | null>(null);
   const [workflow, setWorkflow] = useState<WorkflowDetail | null>(null);
   const [canvasNodes, setCanvasNodes] = useState<Node[]>([]);
   const [canvasEdges, setCanvasEdges] = useState<Edge[]>([]);
@@ -73,6 +74,7 @@ export default function App() {
   const [chatBusy, setChatBusy] = useState(false);
   const [executing, setExecuting] = useState(false);
   const [executionLogs, setExecutionLogs] = useState<ExecutionLog[]>([]);
+  const [showExecutionLogs, setShowExecutionLogs] = useState(true);
   const [showVariables, setShowVariables] = useState(false);
   const [showProviders, setShowProviders] = useState(false);
   const [editingNode, setEditingNode] = useState<Node | null>(null);
@@ -141,10 +143,10 @@ export default function App() {
     setWorkflows(await api().workflowList());
   }, []);
 
-  const refreshProviders = useCallback(async () => {
+  const refreshModels = useCallback(async () => {
     const result = await api().providerList();
-    setProviders(result.providers);
-    setActiveProviderId(result.activeProviderId);
+    setModels(result.models);
+    setActiveModelId(result.activeModelId);
   }, []);
 
   const refreshFlowVariables = useCallback(async (workflowId?: string) => {
@@ -252,7 +254,7 @@ export default function App() {
 
   useEffect(() => {
     void refreshWorkflows().catch(fail);
-    void refreshProviders().catch(fail);
+    void refreshModels().catch(fail);
     void api()
       .settingGet('autoSave')
       .then((value) => {
@@ -280,7 +282,7 @@ export default function App() {
       offRecording();
       offExecution();
     };
-  }, [refreshWorkflows, refreshProviders]);
+  }, [refreshWorkflows, refreshModels]);
 
   const handleNodesChange = useCallback((changes: NodeChange[]) => {
     setCanvasNodes((prev) => applyNodeChanges(changes, prev));
@@ -333,6 +335,7 @@ export default function App() {
     if (!workflow) return;
     setExecuting(true);
     setExecutionLogs([]);
+    setShowExecutionLogs(true);
     try {
       await api().executionRun(workflow.id, runtime);
     } catch (e) {
@@ -368,11 +371,12 @@ export default function App() {
         const placeholders: PlaceholderInfo[] = [...found].map(([key, meta]) => {
           const variable = varMap.get(key);
           const isSecret = meta.isSecret || variable?.type === 'password';
+          const lastValue = (bindings[key]?.mode === 'value' ? bindings[key].value : '') ?? '';
           return {
             key,
             isSecret,
-            // 自动抽取时录制值已存为流程变量默认值；密码类不预填明文
-            defaultValue: isSecret ? '' : (variable?.type === 'text' ? variable.displayValue : ''),
+            // 首次执行使用录制时传入的值，之后默认沿用上一次执行的输入；密码类不回传明文
+            defaultValue: isSecret ? '' : lastValue,
           };
         });
         setRunBindings(bindings);
@@ -427,7 +431,7 @@ export default function App() {
     try {
       const result = await sendChat({
         workflowId: workflow.id,
-        providerId: activeProviderId ?? undefined,
+        modelId: activeModelId ?? undefined,
         message,
         recording: recording ? mergeRecordingLog(recording) : null,
       });
@@ -454,11 +458,11 @@ export default function App() {
     }
   };
 
-  const handleSelectProvider = async (id: string) => {
+  const handleSelectModel = async (id: string) => {
     try {
-      await api().providerSetActive(id);
-      setActiveProviderId(id);
-      notify(`已切换模型：${providers.find((p) => p.id === id)?.name ?? ''}`);
+      await api().modelSetActive(id);
+      setActiveModelId(id);
+      notify(`已切换模型：${models.find((m) => m.id === id)?.name ?? ''}`);
     } catch (e) {
       fail(e);
     }
@@ -700,21 +704,40 @@ export default function App() {
                 </div>
               )}
               {isRecording && <RecordingEcho steps={recordingSteps} />}
-              {executionLogs.length > 0 && (
-                <div className="absolute bottom-4 left-4 max-h-40 w-80 overflow-y-auto rounded-lg border border-slate-200 bg-white/95 p-2.5 text-[11px] shadow-lg">
-                  <div className="mb-1 flex items-center gap-1.5 font-semibold text-slate-700">
-                    <Settings2 className="h-3.5 w-3.5" /> 执行日志
-                  </div>
-                  {executionLogs.map((log) => (
-                    <div key={log.nodeId} className="truncate py-0.5 text-slate-500">
-                      <span className={log.status === 'ok' ? 'text-emerald-600' : 'text-rose-600'}>
-                        {log.status === 'ok' ? '✓' : '✗'}
-                      </span>{' '}
-                      {log.label} {log.detail ? `· ${log.detail}` : ''}
+              {executionLogs.length > 0 && (showExecutionLogs ? (
+                <div className="absolute bottom-4 left-14 flex max-h-44 w-80 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white/95 shadow-lg">
+                  <div className="flex items-center justify-between border-b border-slate-100 px-2.5 py-1.5">
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700">
+                      <Settings2 className="h-3.5 w-3.5" /> 执行日志 ({executionLogs.length})
                     </div>
-                  ))}
+                    <button
+                      title="关闭执行日志"
+                      onClick={() => setShowExecutionLogs(false)}
+                      className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <div className="overflow-y-auto p-2.5 text-[11px]">
+                    {executionLogs.map((log) => (
+                      <div key={log.nodeId} className="truncate py-0.5 text-slate-500" title={`${log.label}${log.detail ? ` · ${log.detail}` : ''}`}>
+                        <span className={log.status === 'ok' ? 'text-emerald-600' : 'text-rose-600'}>
+                          {log.status === 'ok' ? '✓' : '✗'}
+                        </span>{' '}
+                        {log.label} {log.detail ? `· ${log.detail}` : ''}
+                      </div>
+                    ))}
+                  </div>
                 </div>
-              )}
+              ) : (
+                <button
+                  title="查看执行日志"
+                  onClick={() => setShowExecutionLogs(true)}
+                  className="absolute bottom-4 left-14 rounded-lg border border-slate-200 bg-white/80 p-1.5 text-slate-500 opacity-70 shadow-sm hover:opacity-100"
+                >
+                  <Settings2 className="h-3.5 w-3.5" />
+                </button>
+              ))}
             </main>
             <aside className="w-96 shrink-0">
               <ChatPanel
@@ -726,9 +749,9 @@ export default function App() {
                   if (workflow) void api().workflowClearChat(workflow.id).then(() => setMessages([]));
                 }}
                 busy={chatBusy}
-                providers={providers}
-                activeProviderId={activeProviderId}
-                onSelectProvider={(id) => void handleSelectProvider(id)}
+                models={models}
+                activeModelId={activeModelId}
+                onSelectModel={(id) => void handleSelectModel(id)}
                 onOpenSettings={() => setShowProviders(true)}
               />
             </aside>
@@ -750,7 +773,7 @@ export default function App() {
         <ModelProviderSettings
           onClose={() => {
             setShowProviders(false);
-            void refreshProviders().catch(fail);
+            void refreshModels().catch(fail);
           }}
         />
       )}

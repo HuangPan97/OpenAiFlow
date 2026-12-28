@@ -63,7 +63,7 @@ class FillData(LocatorData):
     value: str = Field(description="填入值的变量占位符 {{变量名}}，必须写占位符，不要写明文")
     variableKey: str | None = Field(
         default=None,
-        description="AI 生成的语义变量名（英文大写下划线，如 USERNAME / PASSWORD / SEARCH_KEYWORD），主进程会加流程 ID 前缀",
+        description="AI 生成的语义变量名（英文大写下划线，如 USERNAME / PASSWORD / SEARCH_KEYWORD），主进程直接使用并在当前流程内去重",
     )
     isPassword: bool | None = Field(default=None, description="录制时该输入框是否为密码框")
 
@@ -73,7 +73,7 @@ class SelectData(LocatorData):
     value: str = Field(description="选择值的变量占位符 {{变量名}}，必须写占位符，不要写明文")
     variableKey: str | None = Field(
         default=None,
-        description="AI 生成的语义变量名（英文大写下划线，如 ROLE / CITY / SORT_ORDER），主进程会加流程 ID 前缀",
+        description="AI 生成的语义变量名（英文大写下划线，如 ROLE / CITY / SORT_ORDER），主进程直接使用并在当前流程内去重",
     )
 
 

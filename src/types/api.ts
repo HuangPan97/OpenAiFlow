@@ -57,8 +57,22 @@ export interface ProviderView {
   presetKey: string | null;
   name: string;
   baseUrl: string;
-  modelName: string;
   isPreset: boolean;
+  apiFormat: string;
+  fullUrl: boolean;
+  hasApiKey: boolean;
+  apiKeyMasked: string;
+}
+
+export interface ModelView {
+  id: string;
+  providerId: string;
+  providerName: string;
+  presetKey: string | null;
+  modelName: string;
+  displayName: string;
+  name: string;
+  baseUrl: string;
   apiFormat: string;
   fullUrl: boolean;
   hasApiKey: boolean;
@@ -155,28 +169,46 @@ export interface IpcApi {
   workflowDelete(id: string): Promise<void>;
   workflowClearChat(id: string): Promise<void>;
 
-  providerList(): Promise<{ providers: ProviderView[]; activeProviderId: string | null }>;
+  providerList(): Promise<{
+    providers: ProviderView[];
+    models: ModelView[];
+    activeModelId: string | null;
+  }>;
   providerUpdate(
     id: string,
     patch: {
       name?: string;
       baseUrl?: string;
-      modelName?: string;
       apiKey?: string;
       apiFormat?: string;
       fullUrl?: boolean;
     },
   ): Promise<ProviderView>;
   providerCreate(input: {
-    name: string;
+    name?: string;
     baseUrl: string;
-    modelName: string;
     apiKey: string;
     apiFormat?: string;
     fullUrl?: boolean;
   }): Promise<ProviderView>;
   providerDelete(id: string): Promise<void>;
-  providerSetActive(id: string): Promise<void>;
+  modelCreate(input: { providerId: string; modelName: string; displayName?: string }): Promise<ModelView>;
+  modelUpdate(id: string, patch: { modelName?: string; displayName?: string }): Promise<ModelView>;
+  modelDelete(id: string): Promise<void>;
+  modelSetActive(id: string): Promise<void>;
+  providerTest(input: {
+    baseUrl: string;
+    apiKey?: string;
+    modelName: string;
+    fullUrl?: boolean;
+    providerId?: string;
+  }): Promise<{ latencyMs: number }>;
+  providerModels(input: {
+    baseUrl: string;
+    apiKey?: string;
+    fullUrl?: boolean;
+    providerId?: string;
+  }): Promise<string[]>;
 
   variableList(workflowId?: string): Promise<VariableScopeList>;
   variableUpsert(input: {
@@ -202,7 +234,7 @@ export interface IpcApi {
 
   aiChat(input: {
     workflowId: string;
-    providerId?: string;
+    modelId?: string;
     message: string;
     recording?: RecordingLog | null;
   }): Promise<ChatResult>;
