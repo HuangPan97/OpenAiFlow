@@ -1,0 +1,408 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {db, initContext} from '../dist-electron/context.js';
+import {decrypt} from '../dist-electron/security/crypto.js';
+import {maskSecret} from '../dist-electron/security/mask.js';
+import {
+    createCustomProvider,
+    deleteCustomProvider,
+    getDecryptedProvider,
+    listProviders,
+    setActiveProvider,
+    updateProvider,
+} from '../dist-electron/services/providerService.js';
+import {
+    applyExtractedVariables,
+    applyLastRunSecrets,
+    collectNodePlaceholders,
+    deleteVariable,
+    getExecutionBindings,
+    listVariables,
+    resolveVariablePlaceholders,
+    saveExecutionBindings,
+    upsertVariable,
+} from '../dist-electron/services/variableService.js';
+import {
+    appendChatMessage,
+    createWorkflow,
+    dedupeConsecutiveClickNodes,
+    deleteWorkflow,
+    duplicateWorkflow,
+    getWorkflowDetail,
+    importWorkflow,
+    layoutFlowVertically,
+    listWorkflows,
+    saveFlow,
+} from '../dist-electron/services/workflowService.js';
+
+const TEST_MASTER_KEY = 'b'.repeat(64);
+process.env.AIFLOW_MASTER_KEY = TEST_MASTER_KEY;
+
+const tmp = mkdtempSync(join(tmpdir(), 'aiflow-it-'));
+
+test.before(async () => {
+  await initContext(tmp);
+});
+
+test.after(async () => {
+  await db().destroy();
+  rmSync(tmp, { recursive: true, force: true });
+});
+
+test('预设提供商自动写入 SQLite 且密钥加密/脱敏', async () => {
+  const { providers } = await listProviders();
+  assert.ok(providers.length >= 6);
+  const deepseek = providers.find((p) => p.presetKey === 'deepseek');
+  assert.ok(deepseek);
+  assert.equal(deepseek.hasApiKey, false);
+
+  await updateProvider(deepseek.id, { apiKey: 'sk-1234567890abcd' });
+  const after = await listProviders();
+  const updated = after.providers.find((p) => p.id === deepseek.id);
+  assert.equal(updated.hasApiKey, true);
+  assert.equal(updated.apiKeyMasked, 'sk-****abcd');
+  assert.equal(updated.apiKeyEncrypted, undefined); // 渲染层契约不含密文字段
+
+  const row = await db().getRepository('ModelProvider').findOneBy({ id: deepseek.id });
+  assert.ok(row.apiKeyEncrypted && row.apiKeyEncrypted.startsWith('v1.'));
+  assert.notEqual(row.apiKeyEncrypted, 'sk-1234567890abcd');
+  assert.equal(decrypt(row.apiKeyEncrypted, TEST_MASTER_KEY), 'sk-1234567890abcd');
+
+  await setActiveProvider(deepseek.id);
+  const decrypted = await getDecryptedProvider();
+  assert.equal(decrypted.apiKey, 'sk-1234567890abcd');
+  assert.equal(decrypted.baseUrl, 'https://api.deepseek.com/v1');
+});
+
+test('自定义提供商增删', async () => {
+  const created = await createCustomProvider({
+    name: '本地 Ollama',
+    baseUrl: 'http://localhost:11434/v1/',
+    modelName: 'qwen2.5:7b',
+    apiKey: 'ollama-local-key',
+  });
+  assert.equal(created.baseUrl, 'http://localhost:11434/v1');
+  assert.equal(created.apiKeyMasked, '****-key');
+  const { providers } = await listProviders();
+  assert.ok(providers.some((p) => p.id === created.id));
+  await deleteCustomProvider(created.id);
+  const after = await listProviders();
+  assert.equal(after.providers.some((p) => p.id === created.id), false);
+});
+
+test('Password 变量加密存储、脱敏展示、执行层解密注入', async () => {
+  const textVar = await upsertVariable({ key: 'SITE_URL', type: 'text', value: 'https://example.com' });
+  const pwdVar = await upsertVariable({ key: 'LOGIN_PWD', type: 'password', value: 'SuperSecret@2026' });
+  assert.equal(textVar.displayValue, 'https://example.com');
+  assert.equal(pwdVar.displayValue, '****2026');
+  assert.notEqual(maskSecret('SuperSecret@2026'), 'SuperSecret@2026');
+
+  const raw = await db().getRepository('EnvironmentVariable').findOneBy({ key: 'LOGIN_PWD' });
+  assert.ok(raw.value.startsWith('v1.'));
+  assert.notEqual(raw.value, 'SuperSecret@2026');
+
+  const resolved = await resolveVariablePlaceholders('打开 {{SITE_URL}} 并输入 {{LOGIN_PWD}}');
+  assert.equal(resolved, '打开 https://example.com 并输入 SuperSecret@2026');
+  // 执行时手动输入的仅本次生效值
+  assert.equal(
+    await resolveVariablePlaceholders('pwd={{PASSWORD}}', undefined, { values: { PASSWORD: 'TypedOnce' } }),
+    'pwd=TypedOnce',
+  );
+  // 执行时引用已加密环境变量的别名映射
+  assert.equal(
+    await resolveVariablePlaceholders('pwd={{PASSWORD}}', undefined, { aliases: { PASSWORD: pwdVar.id } }),
+    'pwd=SuperSecret@2026',
+  );
+
+  await upsertVariable({ id: pwdVar.id, key: 'LOGIN_PWD', type: 'password' }); // 不改值
+  const after = await listVariables();
+  assert.equal(after.global.find((v) => v.key === 'LOGIN_PWD').displayValue, '****2026');
+  await deleteVariable(pwdVar.id);
+  await deleteVariable(textVar.id);
+});
+
+test('环境变量作用域：同名禁止、跨作用域覆盖、流程变量优先', async () => {
+  const flow = await createWorkflow('作用域测试流程');
+  const globalVar = await upsertVariable({ key: 'API_TOKEN', type: 'text', value: 'global-token' });
+
+  // 同一作用域重名必须报错
+  await assert.rejects(
+    () => upsertVariable({ key: 'API_TOKEN', type: 'text', value: 'dup-global' }),
+    /不允许重名/,
+  );
+
+  // 流程专属允许与全局同名，且同作用域内也不允许重名
+  const flowVar = await upsertVariable({
+    workflowId: flow.id,
+    key: 'API_TOKEN',
+    type: 'text',
+    value: 'flow-token',
+  });
+  await assert.rejects(
+    () => upsertVariable({ workflowId: flow.id, key: 'API_TOKEN', type: 'text', value: 'dup-flow' }),
+    /不允许重名/,
+  );
+
+  const listed = await listVariables(flow.id);
+  assert.equal(listed.global.filter((v) => v.key === 'API_TOKEN').length, 1);
+  assert.equal(listed.workflow.filter((v) => v.key === 'API_TOKEN').length, 1);
+
+  // 执行层解析：流程变量覆盖全局变量
+  const resolved = await resolveVariablePlaceholders('token={{API_TOKEN}}', flow.id);
+  assert.equal(resolved, 'token=flow-token');
+  assert.equal(await resolveVariablePlaceholders('token={{API_TOKEN}}'), 'token=global-token');
+  // 按变量 ID 引用时，即使全局/流程同名也能精确选中指定那一个
+  assert.equal(
+    await resolveVariablePlaceholders('token={{API_TOKEN}}', flow.id, { aliases: { API_TOKEN: globalVar.id } }),
+    'token=global-token',
+  );
+  assert.equal(
+    await resolveVariablePlaceholders('token={{API_TOKEN}}', flow.id, { aliases: { API_TOKEN: flowVar.id } }),
+    'token=flow-token',
+  );
+
+  await deleteVariable(globalVar.id);
+  await deleteVariable(flowVar.id);
+  await deleteWorkflow(flow.id);
+});
+
+test('流程复制与导入会重新生成节点 ID 并重映射连线', async () => {
+  const flow = await createWorkflow('源流程');
+  await saveFlow(
+    flow.id,
+    [
+      { id: 'n1', type: 'start', position: { x: 140, y: 80 }, data: { label: '开始' } },
+      { id: 'n2', type: 'browserAction', position: { x: 140, y: 240 }, data: { label: '点击', action: 'click', selector: '#go' } },
+    ],
+    [{ id: 'e1', source: 'n1', target: 'n2' }],
+  );
+
+  const copied = await duplicateWorkflow(flow.id, '源流程（副本）');
+  assert.equal(copied.name, '源流程（副本）');
+  assert.equal(copied.nodes.length, 2);
+  assert.equal(copied.edges.length, 1);
+  assert.notEqual(copied.nodes[0].id, 'n1');
+  assert.equal(copied.edges[0].source, copied.nodes[0].id);
+  assert.equal(copied.edges[0].target, copied.nodes[1].id);
+
+  const imported = await importWorkflow('导入流程', {
+    version: 1,
+    name: '导出的名字',
+    description: '',
+    nodes: copied.nodes,
+    edges: copied.edges,
+  });
+  assert.equal(imported.name, '导入流程');
+  assert.equal(imported.edges[0].source, imported.nodes[0].id);
+  assert.equal(imported.edges[0].target, imported.nodes[1].id);
+
+  await deleteWorkflow(flow.id);
+  await deleteWorkflow(copied.id);
+  await deleteWorkflow(imported.id);
+});
+
+test('流程节点/连线/聊天记录持久化', async () => {
+  const flow = await createWorkflow('登录流程');
+  await saveFlow(
+    flow.id,
+    [
+      { id: 'n1', type: 'start', position: { x: 80, y: 120 }, data: { label: '开始' } },
+      {
+        id: 'n2',
+        type: 'browserAction',
+        position: { x: 340, y: 120 },
+        data: { label: '输入密码', action: 'fill', selector: '#pwd', value: '{{LOGIN_PWD}}' },
+      },
+    ],
+    [{ id: 'e1', source: 'n1', target: 'n2' }],
+  );
+  await appendChatMessage(flow.id, 'user', '生成流程', '{"steps":[]}');
+  await appendChatMessage(flow.id, 'assistant', '已生成 2 个节点');
+
+  const detail = await getWorkflowDetail(flow.id);
+  assert.equal(detail.nodes.length, 2);
+  assert.equal(detail.nodes[1].data.value, '{{LOGIN_PWD}}');
+  assert.equal(detail.edges[0].target, 'n2');
+  assert.equal(detail.messages.length, 2);
+  assert.ok((await listWorkflows()).some((w) => w.id === flow.id));
+
+  await deleteWorkflow(flow.id);
+});
+
+test('自动抽取输入/选择变量：流程 ID 前 5 位前缀、流程内去重、录制默认值与密码类型', async () => {
+  const flow = await createWorkflow('变量抽取流程');
+  const prefix = flow.id.slice(0, 5);
+  // 全局变量与自动变量名同名时不应误引用
+  const globalVar = await upsertVariable({ key: `${prefix}_USERNAME`, type: 'text', value: 'global-name' });
+
+  const steps = [
+    { index: 1, type: 'fill', selector: 'input[name="username"]', name: 'username', label: '用户名', value: 'alice' },
+    { index: 2, type: 'fill', selector: 'input[name="password"]', name: 'password', isPassword: true, value: '{{PASSWORD}}' },
+    { index: 3, type: 'select', selector: 'select[name="role"]', name: 'role', value: 'admin' },
+    { index: 4, type: 'fill', selector: 'input[name="username2"]', name: 'username2', value: 'bob' },
+  ];
+  const nodes = [
+    { id: 'n1', type: 'start', position: { x: 0, y: 0 }, data: { label: '开始' } },
+    { id: 'n2', type: 'browserAction', position: { x: 0, y: 100 }, data: { label: '填用户名', action: 'fill', selector: 'input[name="username"]', name: 'username', variableKey: 'USERNAME', value: 'alice' } },
+    { id: 'n3', type: 'browserAction', position: { x: 0, y: 200 }, data: { label: '填密码', action: 'fill', selector: 'input[name="password"]', name: 'password', variableKey: 'PASSWORD', isPassword: true, value: '{{PASSWORD}}' } },
+    { id: 'n4', type: 'browserAction', position: { x: 0, y: 300 }, data: { label: '选角色', action: 'select', selector: 'select[name="role"]', name: 'role', variableKey: 'ROLE', value: 'admin' } },
+    { id: 'n5', type: 'browserAction', position: { x: 0, y: 400 }, data: { label: '再填用户名', action: 'fill', selector: 'input[name="username2"]', name: 'username2', variableKey: 'USERNAME', value: 'bob' } },
+  ];
+
+  const out = await applyExtractedVariables(flow.id, nodes, steps);
+  const keys = out.slice(1).map((n) => String(n.data.value).replace(/^\{\{|\}\}$/g, ''));
+  assert.deepEqual(keys, [
+    `${prefix}_USERNAME_2`,
+    `${prefix}_PASSWORD`,
+    `${prefix}_ROLE`,
+    `${prefix}_USERNAME_3`,
+  ]);
+  assert.deepEqual(collectNodePlaceholders(out), keys);
+  // 流程变量默认值来自录制值；密码留空
+  const listed = await listVariables(flow.id);
+  const byKey = new Map(listed.workflow.map((v) => [v.key, v]));
+  assert.equal(byKey.get(`${prefix}_USERNAME_2`).displayValue, 'alice');
+  assert.equal(byKey.get(`${prefix}_PASSWORD`).type, 'password');
+  assert.equal(byKey.get(`${prefix}_PASSWORD`).displayValue, '');
+  assert.equal(byKey.get(`${prefix}_ROLE`).displayValue, 'admin');
+  assert.equal(byKey.get(`${prefix}_USERNAME_3`).displayValue, 'bob');
+  assert.equal(out[2].data.isPassword, true);
+  // 即使流程 ID 前 5 位以数字开头也能解析（流程变量优先于全局变量）
+  const resolved = await resolveVariablePlaceholders(`{{${keys[0]}}}`, flow.id);
+  assert.equal(resolved, 'alice');
+
+  // 多轮增量编辑保留已绑定变量名，不重复加前缀
+  const edited = out.map((n) => (n.id === 'n2' ? { ...n, data: { ...n.data, label: '填写账号' } } : n));
+  const again = await applyExtractedVariables(flow.id, edited, steps, out);
+  assert.equal(again[1].data.value, `{{${keys[0]}}}`);
+
+  await deleteVariable(globalVar.id);
+  await deleteWorkflow(flow.id);
+});
+
+test('执行变量映射：加密落盘、密码脱敏回传、主进程注入上次密码明文', async () => {
+  const flow = await createWorkflow('执行映射流程');
+  const prefix = flow.id.slice(0, 5);
+  const userKey = `${prefix}_USERNAME`;
+  const pwdKey = `${prefix}_PASSWORD`;
+  await upsertVariable({ workflowId: flow.id, key: userKey, type: 'text', value: 'alice' });
+  await upsertVariable({ workflowId: flow.id, key: pwdKey, type: 'password', value: '' });
+
+  await saveExecutionBindings(
+    flow.id,
+    {
+      [userKey]: { mode: 'value', value: 'bob' },
+      [pwdKey]: { mode: 'value', value: 'SuperSecret@2026' },
+    },
+    [pwdKey],
+  );
+  const view = await getExecutionBindings(flow.id);
+  assert.equal(view[userKey].mode, 'value');
+  assert.equal(view[userKey].value, 'bob');
+  assert.equal(view[pwdKey].mode, 'lastSecret');
+  assert.equal(view[pwdKey].displayValue, '****2026');
+  assert.equal(view[pwdKey].value, undefined);
+  assert.ok(!JSON.stringify(view).includes('SuperSecret@2026'));
+
+  const raw = await db().getRepository('Setting').findOneBy({ key: `executionBindings:${flow.id}` });
+  assert.ok(raw.value.startsWith('v1.'));
+  assert.ok(!raw.value.includes('SuperSecret@2026'));
+
+  const runtime = await applyLastRunSecrets(flow.id, {
+    values: {},
+    lastRunSecrets: [pwdKey],
+  });
+  assert.equal(runtime.values[pwdKey], 'SuperSecret@2026');
+  assert.equal(
+    await resolveVariablePlaceholders(`{{${userKey}}}={{${pwdKey}}}`, flow.id, runtime),
+    'alice=SuperSecret@2026',
+  );
+
+  // 切换为引用环境变量后映射按 ID 记录
+  const saved = await upsertVariable({ key: 'SHARED_PWD', type: 'password', value: 'SharedPwd123' });
+  await saveExecutionBindings(flow.id, { [pwdKey]: { mode: 'alias', aliasId: saved.id } });
+  assert.equal((await getExecutionBindings(flow.id))[pwdKey].aliasId, saved.id);
+
+  await deleteVariable(saved.id);
+  await deleteWorkflow(flow.id);
+});
+
+test('删除流程时同步清理节点、连线、聊天记录、流程变量与执行映射', async () => {
+  const flow = await createWorkflow('待删除流程');
+  await saveFlow(
+    flow.id,
+    [
+      { id: 'n1', type: 'start', position: { x: 0, y: 0 }, data: { label: '开始' } },
+      { id: 'n2', type: 'browserAction', position: { x: 0, y: 160 }, data: { label: '点击', action: 'click', selector: '#btn' } },
+    ],
+    [{ id: 'e1', source: 'n1', target: 'n2' }],
+  );
+  await appendChatMessage(flow.id, 'user', '生成流程');
+  await upsertVariable({ workflowId: flow.id, key: 'FLOW_ONLY', type: 'text', value: 'v' });
+  await saveExecutionBindings(flow.id, { FLOW_ONLY: { mode: 'value', value: 'v' } });
+
+  await deleteWorkflow(flow.id);
+
+  assert.equal(await db().getRepository('WorkflowNode').countBy({ workflowId: flow.id }), 0);
+  assert.equal(await db().getRepository('WorkflowConnection').countBy({ workflowId: flow.id }), 0);
+  assert.equal(await db().getRepository('ChatMessage').countBy({ workflowId: flow.id }), 0);
+  assert.equal(await db().getRepository('EnvironmentVariable').countBy({ workflowId: flow.id }), 0);
+  assert.equal(await db().getRepository('Setting').countBy({ key: `executionBindings:${flow.id}` }), 0);
+  assert.equal(await db().getRepository('Workflow').countBy({ id: flow.id }), 0);
+});
+
+test('AI 落库布局与格式化一致：登录分支左右泳道、汇合回中列', async () => {
+  const nodes = [
+    { id: 'n1', type: 'start', position: { x: 0, y: 0 }, data: { label: '开始' } },
+    { id: 'n2', type: 'condition', position: { x: 0, y: 0 }, data: { label: '是否已登录' } },
+    { id: 'n3', type: 'browserAction', position: { x: 0, y: 0 }, data: { label: '填密码', action: 'fill' } },
+    { id: 'n4', type: 'browserAction', position: { x: 0, y: 0 }, data: { label: '业务页', action: 'navigate' } },
+    { id: 'n5', type: 'end', position: { x: 0, y: 0 }, data: { label: '结束' } },
+  ];
+  const edges = [
+    { id: 'e1', source: 'n1', target: 'n2' },
+    { id: 'e2', source: 'n2', target: 'n3', sourceHandle: 'false' },
+    { id: 'e3', source: 'n2', target: 'n4', sourceHandle: 'true' },
+    { id: 'e4', source: 'n3', target: 'n4' },
+    { id: 'e5', source: 'n4', target: 'n5' },
+  ];
+  const laid = layoutFlowVertically(nodes, edges);
+  const pos = Object.fromEntries(laid.map((n) => [n.id, n.position]));
+  assert.equal(pos.n1.x, 140);
+  assert.equal(pos.n2.x, 140);
+  assert.equal(pos.n3.x, 140 + 300); // false 分支在右泳道
+  assert.equal(pos.n4.x, 140);       // 汇合回到中列
+  assert.equal(pos.n5.x, 140);
+  assert.equal(pos.n2.y - pos.n1.y, 160);
+  assert.equal(pos.n4.y - pos.n3.y, 160);
+  assert.equal(pos.n5.y - pos.n4.y, 160);
+
+  const flow = await createWorkflow('分支布局持久化流程');
+  await saveFlow(flow.id, laid, edges);
+  const reopened = await getWorkflowDetail(flow.id);
+  assert.deepEqual(
+    reopened.nodes.map((n) => n.position).sort((a, b) => a.y - b.y),
+    laid.map((n) => n.position).sort((a, b) => a.y - b.y),
+  );
+  await deleteWorkflow(flow.id);
+});
+
+test('AI 节点层兜底：合并相邻同定位重复 click 节点并重连边', async () => {
+  const nodes = [
+    { id: 'n1', type: 'browserAction', position: { x: 0, y: 0 }, data: { label: '点击1', action: 'click', selector: '#tap', selectorType: 'css' } },
+    { id: 'n2', type: 'browserAction', position: { x: 0, y: 160 }, data: { label: '点击2', action: 'click', selector: '#tap', selectorType: 'css' } },
+    { id: 'n3', type: 'browserAction', position: { x: 0, y: 320 }, data: { label: '点击3', action: 'click', selector: '#tap', selectorType: 'css' } },
+    { id: 'n4', type: 'browserAction', position: { x: 0, y: 480 }, data: { label: '点击别的', action: 'click', selector: '#other', selectorType: 'css' } },
+  ];
+  const edges = [
+    { id: 'e1', source: 'n1', target: 'n2' },
+    { id: 'e2', source: 'n2', target: 'n3' },
+    { id: 'e3', source: 'n3', target: 'n4' },
+  ];
+  const result = dedupeConsecutiveClickNodes(nodes, edges);
+  assert.deepEqual(result.nodes.map((n) => n.id), ['n1', 'n4']);
+  assert.deepEqual(result.edges.map((e) => `${e.source}->${e.target}`), ['n1->n4']);
+});
