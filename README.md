@@ -1,0 +1,87 @@
+# AiFlow
+
+本地优先的桌面端自动化流程编排工具：通过 Playwright 录制网页操作，再借助 AI 对话生成可编辑的 React Flow 可视化流程并执行。所有流程数据、API Key 与登录态均保存在本机，不依赖云端服务。
+
+## 功能特性
+
+- **网页录制**：内置浏览器录制点击、输入、选择、按键、导航等步骤，自动脱敏密码输入，录制日志自动填入 AI 对话。
+- **AI 对话编排**：基于录制日志由大模型生成流程节点，支持多轮自然语言修改；兼容 OpenAI 格式 tool calling，内置 Pydantic Schema 严格校验与定位信息补全。
+- **可视化编辑**：React Flow 节点画布，支持拖拽编排、节点属性编辑（定位策略/值/等待时长）、竖向分层格式化、清空画布。
+- **流程执行**：按连线遍历执行，支持 `getByRole` 优先的多级定位回退、动态文本正则匹配、登录态检测与会话复用（`storageState` 加密保存）、下载文件另存。
+- **变量与凭据安全**：流程变量 `{{变量名}}` 占位符、文本/密码双类型、AES-256-GCM 加密存储、展示脱敏、仅主进程解密注入；主密钥由操作系统钥匙串托管（Windows 凭据管理器 / macOS Keychain / Linux Secret Service）。
+- **模型配置**：预设常见 OpenAI 兼容提供商，也支持自定义 Base URL / 模型名；驱动浏览器优先复用系统已安装的 Chrome / Edge，无需额外下载 Chromium。
+- **本地数据管理**：SQLite 持久化，流程导入/导出/复制、拖拽排序、自动保存开关、环境变量与执行变量映射管理。
+
+## 技术栈
+
+| 层 | 技术 |
+|---|---|
+| 桌面外壳 | Electron 42（主进程 + preload `contextBridge` 受限 IPC） |
+| 前端 | React 19 / TypeScript / React Flow 12 / TailwindCSS 4 / Vite 8 |
+| 数据层 | TypeORM + better-sqlite3（本地 SQLite） |
+| AI 服务 | Python FastAPI（子进程，`python/aiflow_ai`），由 `uv` 管理 |
+| 浏览器自动化 | Playwright |
+
+## 环境要求
+
+- Node.js 20+ 与 npm
+- [uv](https://docs.astral.sh/uv/)（Python 依赖管理，Python 3.12 ~ 3.13）
+- Windows 10/11 上已安装 Google Chrome 或 Microsoft Edge（用于复用系统浏览器；也可另装 Playwright Chromium）
+
+## 快速开始
+
+```bash
+npm install
+uv sync --project python
+npm run dev
+```
+
+首次启动后，在「模型配置」中填入你自己的 OpenAI 兼容 API Key 即可使用 AI 生成流程。
+
+## 常用命令
+
+| 命令 | 说明 |
+|---|---|
+| `npm run dev` | 启动渲染进程与 Electron 开发模式 |
+| `npm run build` | 构建前端与 Electron 主进程 |
+| `npm start` | 以已构建产物启动 Electron |
+| `npm run typecheck` | TypeScript 类型检查 |
+| `npm run test:js` | Node / Electron 侧测试（29 项） |
+| `uv run --project python pytest` | Python 侧测试（20 项） |
+| `npm run pack:win` | 生成 Windows NSIS 安装包（复用系统 Chrome/Edge） |
+| `npm run pack:win:full` | 生成内嵌 Chromium 的离线兜底安装包 |
+
+## Windows 打包
+
+`npm run pack:win` 使用 electron-builder 生成 NSIS 安装包，产物位于 `release/`：
+
+- 安装时写入当前用户卸载注册表项，支持自定义安装目录与桌面/开始菜单快捷方式；
+- 生成 `Uninstall AiFlow.exe`，卸载时清理 `%APPDATA%\aiflow` 与系统凭据管理器中的主密钥；
+- 随包附带独立 Python 运行时（由 `scripts/prepare-win-resources.mjs` 基于 `uv` 环境组装），目标机器无需安装 Python；
+- 默认不内嵌 Chromium，运行时优先复用系统 Chrome → Edge → Playwright Chromium。可通过 `AIFLOW_BROWSER_CHANNEL=chrome|msedge|chromium` 强制指定。
+
+## 目录结构
+
+```text
+electron/           Electron 主进程、IPC 契约、数据库、加密、服务层
+  ipc/              IPC 契约与处理器（新增 IPC 需同步 contract.ts / preload.ts / src/types/api.ts / handlers.ts）
+  db/               TypeORM 实体、数据源与预设提供商
+  security/         AES-256-GCM 加解密、系统钥匙串、脱敏
+  services/         录制、执行、AI、Python 子进程、会话、浏览器启动等
+src/                React 前端（画布、聊天面板、变量与模型配置等）
+python/aiflow_ai/   FastAPI 服务、Pydantic Schema、提示词与模型适配
+scripts/            Windows 打包资源准备脚本
+build/installer.nsh NSIS 卸载钩子
+tests/              Node / Electron 集成测试
+python/tests/       Python 侧测试
+```
+
+## 安全说明
+
+- API Key 与密码类环境变量使用 AES-256-GCM 加密落库，主密钥由操作系统钥匙串托管，明文仅在主进程解密后注入执行上下文，绝不回传渲染进程。
+- 站点登录态 `storageState` 按 origin 加密保存于 `userData/sessions`。
+- 本项目不内置任何大模型，也不会将你的密钥或数据上传到项目作者控制的服务器；请求只发往你自行配置的模型提供商。
+
+## 许可证
+
+[MIT](LICENSE)
