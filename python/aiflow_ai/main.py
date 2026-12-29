@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Callable
+from dataclasses import dataclass
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException
@@ -266,48 +268,36 @@ def _next_node_id(nodes: list[object]) -> str:
     return f"n{max(numbers, default=0) + 1}"
 
 
-def ensure_login_branch(
-    result: ChatResult,
-    recording: dict | None,
-    current_flow: dict | None = None,
-) -> ChatResult:
-    """确定性保证：含登录步骤的流程一次生成即带登录态 condition 分支与规范连线。"""
-    flow = result.flow
-    if not flow or len(flow.nodes) < 2:
-        return result
-    nodes = list(flow.nodes)
-    edges = list(flow.edges)
-    conditions = [n for n in nodes if isinstance(n, ConditionNode)]
-    probe = _probe_url(recording)
-    has_login = _recording_has_login(recording) or any(_node_has_login(n) for n in nodes) or (
-        isinstance(current_flow, dict) and any(_node_has_login(n) for n in (current_flow.get("nodes") or []))
+def normalize_existing_condition(nodes: list[object], edges: list[FlowEdge], probe: str) -> None:
+    """模型已输出 condition 时，补齐 probeUrl 并规范缺失的 true/false 出口。"""
+    by_id = {node.id: node for node in nodes}
+    for cond in (node for node in nodes if isinstance(node, ConditionNode)):
+        if not cond.data.probeUrl and probe:
+            cond.data.probeUrl = probe
+        outs = [edge for edge in edges if edge.source == cond.id]
+        if any(edge.sourceHandle == "true" for edge in outs) and any(edge.sourceHandle == "false" for edge in outs):
+            continue
+        for edge in outs:
+            if edge.sourceHandle not in ("true", "false"):
+                target = by_id.get(edge.target)
+                edge.sourceHandle = "false" if (target and _node_has_login(target)) else "true"
+
+
+def has_login_context(recording: dict | None, nodes: list[object], current_flow: dict | None) -> bool:
+    """录制日志、当前流程或生成结果任一出现登录特征即视为含登录段。"""
+    if _recording_has_login(recording) or any(_node_has_login(node) for node in nodes):
+        return True
+    return isinstance(current_flow, dict) and any(
+        _node_has_login(node) for node in (current_flow.get("nodes") or [])
     )
 
-    if conditions:
-        # 模型已输出 condition：补齐 probeUrl 并规范 true/false 出口
-        for cond in conditions:
-            if not cond.data.probeUrl and probe:
-                cond.data.probeUrl = probe
-            outs = [e for e in edges if e.source == cond.id]
-            by_id = {n.id: n for n in nodes}
-            missing = not (any(e.sourceHandle == "true" for e in outs) and any(e.sourceHandle == "false" for e in outs))
-            if missing:
-                for edge in outs:
-                    if edge.sourceHandle not in ("true", "false"):
-                        target = by_id.get(edge.target)
-                        edge.sourceHandle = "false" if (target and _node_has_login(target)) else "true"
-        result.flow = FlowPayload(nodes=nodes, edges=edges)
-        return result
 
-    if not has_login:
-        return result
-
-    login_indices = [i for i, n in enumerate(nodes) if _node_has_login(n)]
+def find_login_segment(nodes: list[object]) -> tuple[int, int] | None:
+    """定位登录段起止下标，向前并入用户名输入框、向后并入等待节点。"""
+    login_indices = [i for i, node in enumerate(nodes) if _node_has_login(node)]
     if not login_indices:
-        # 模型漏掉了登录节点，无法可靠定位登录段；不注入悬空分支
-        return result
+        return None
     first = min(login_indices)
-    # 紧邻密码/登录节点之前的输入框（用户名等）同属登录段
     while (
         first > 0
         and isinstance(nodes[first - 1], BrowserActionNode)
@@ -317,25 +307,20 @@ def ensure_login_branch(
     last = max(login_indices)
     while last + 1 < len(nodes) and isinstance(nodes[last + 1], WaitNode):
         last += 1
-    merge_idx = last + 1
-    if merge_idx >= len(nodes):
-        nodes.append(EndNode(id=_next_node_id(nodes), type="end", data={"label": "结束"}))
-    merge_id = nodes[merge_idx].id
-    segment_ids = {n.id for n in nodes[first:merge_idx]}
-    upstream_ids = {n.id for n in nodes[:first]}
+    return first, last
 
-    cond_id = _next_node_id(nodes)
-    cond = ConditionNode(
-        id=cond_id,
-        type="condition",
-        data=ConditionData(
-            label="是否已登录",
-            conditionType="loggedIn",
-            probeUrl=probe or None,
-            statement="已登录则跳过登录段",
-        ),
-    )
 
+def rewrite_edges_for_condition(
+    edges: list[FlowEdge],
+    nodes: list[object],
+    first: int,
+    last: int,
+    merge_id: str,
+    cond_id: str,
+) -> list[FlowEdge]:
+    """把登录段的入口改接 condition，并补齐 true/false 与汇合连线。"""
+    segment_ids = {node.id for node in nodes[first:last + 1]}
+    upstream_ids = {node.id for node in nodes[:first]}
     rewritten: list[FlowEdge] = []
     for edge in edges:
         if edge.source in upstream_ids and edge.target in segment_ids:
@@ -347,15 +332,162 @@ def ensure_login_branch(
 
     rewritten.append(FlowEdge(id=f"e_{cond_id}_false", source=cond_id, target=nodes[first].id, sourceHandle="false"))
     rewritten.append(FlowEdge(id=f"e_{cond_id}_true", source=cond_id, target=merge_id, sourceHandle="true"))
-    if not any(e.source == nodes[last].id and e.target == merge_id for e in rewritten):
+    if not any(edge.source == nodes[last].id and edge.target == merge_id for edge in rewritten):
         rewritten.append(FlowEdge(id=f"e_{nodes[last].id}_{merge_id}", source=nodes[last].id, target=merge_id))
     # 登录段之前若无入边（首节点即登录段），从上一个上游节点或起点连到 condition
-    if not any(e.target == cond_id for e in rewritten) and upstream_ids:
+    if not any(edge.target == cond_id for edge in rewritten) and upstream_ids:
         rewritten.append(FlowEdge(id=f"e_{nodes[first - 1].id}_{cond_id}", source=nodes[first - 1].id, target=cond_id))
+    return rewritten
 
+
+def build_condition_node(cond_id: str, probe: str) -> ConditionNode:
+    """构造内置登录态判断节点。"""
+    return ConditionNode(
+        id=cond_id,
+        type="condition",
+        data=ConditionData(
+            label="是否已登录",
+            conditionType="loggedIn",
+            probeUrl=probe or None,
+            statement="已登录则跳过登录段",
+        ),
+    )
+
+
+def ensure_login_branch(
+    result: ChatResult,
+    recording: dict | None,
+    current_flow: dict | None = None,
+) -> ChatResult:
+    """确定性保证：含登录步骤的流程一次生成即带登录态 condition 分支与规范连线。"""
+    flow = result.flow
+    if not flow or len(flow.nodes) < 2:
+        return result
+    nodes = list(flow.nodes)
+    edges = list(flow.edges)
+    probe = _probe_url(recording)
+
+    if any(isinstance(node, ConditionNode) for node in nodes):
+        normalize_existing_condition(nodes, edges, probe)
+        result.flow = FlowPayload(nodes=nodes, edges=edges)
+        return result
+    if not has_login_context(recording, nodes, current_flow):
+        return result
+
+    segment = find_login_segment(nodes)
+    if segment is None:
+        return result
+    first, last = segment
+    merge_idx = last + 1
+    if merge_idx >= len(nodes):
+        nodes.append(EndNode(id=_next_node_id(nodes), type="end", data={"label": "结束"}))
+    merge_id = nodes[merge_idx].id
+    cond_id = _next_node_id(nodes)
+    cond = build_condition_node(cond_id, probe)
+    rewritten = rewrite_edges_for_condition(edges, nodes, first, last, merge_id, cond_id)
     nodes.insert(first, cond)
     result.flow = FlowPayload(nodes=nodes, edges=rewritten)
     return result
+
+
+@dataclass
+class ModelContext:
+    """一次 AI 对话所需的模型调用参数与确定性补全上下文。"""
+
+    base_url: str
+    api_key: str
+    model_name: str
+    messages: list[dict[str, str]]
+    repair: Callable[[dict], dict]
+    recording: dict | None
+
+
+def build_chat_messages(req: ChatRequest) -> list[dict[str, str]]:
+    """组装系统提示词、当前画布上下文与聊天历史（录制日志仅随用户消息发送）。"""
+    messages: list[dict[str, str]] = [
+        {"role": "system", "content": SYSTEM_PROMPT + "\n\n" + schema_prompt()}
+    ]
+    if req.currentFlow is not None:
+        messages.append(
+            {
+                "role": "system",
+                "content": (
+                    "当前画布上的流程 JSON：\n"
+                    + json.dumps(req.currentFlow, ensure_ascii=False, indent=2)
+                    + "\n\n请基于以上上下文回答用户最后一条指令，并输出完整流程 JSON。"
+                ),
+            }
+        )
+    messages.extend(m.model_dump() for m in req.messages)
+    return messages
+
+
+async def fallback_plain(ctx: ModelContext) -> ChatResult:
+    """提供商不支持 tools 时的纯文本降级路径。"""
+    raw = await chat_completion(
+        base_url=ctx.base_url, api_key=ctx.api_key, model_name=ctx.model_name, messages=ctx.messages,
+    )
+    try:
+        return normalize_result(ctx.repair(parse_model_json(raw)))
+    except (ValueError, json.JSONDecodeError, ValidationError) as exc:
+        logger.warning("模型输出解析失败：%s", raw[:500])
+        raise HTTPException(status_code=502, detail=f"模型未返回合法 JSON：{exc}") from exc
+
+
+def schema_repair_prompt(exc: ValueError) -> str:
+    """把校验错误转成便于模型补齐必填字段的修正指令。"""
+    return (
+        f"上次输出未通过 Schema 校验：{friendly_schema_error(str(exc))}。"
+        "请补齐所有必填字段（browserAction 的 action、navigate 的非空 url、"
+        "fill/select 的非空 {{变量名}} value），只输出 Schema 允许的字段，"
+        "重新生成完整流程。"
+    )
+
+
+async def call_model(ctx: ModelContext) -> ChatResult:
+    """结构化调用，校验失败回灌重试；认证/超时/业务错误上抛，其他异常降级纯文本。"""
+    retry_messages = ctx.messages
+    for attempt in range(2):
+        try:
+            return await chat_completion_structured(
+                ctx.base_url, ctx.api_key, ctx.model_name, retry_messages, on_arguments=ctx.repair,
+            )
+        except (AuthenticationError, APITimeoutError, HTTPException):
+            raise
+        except ValueError as exc:
+            logger.warning("结构化输出校验失败，回灌重试（第 %s 次）：%s", attempt + 1, exc)
+            retry_messages = ctx.messages + [{"role": "system", "content": schema_repair_prompt(exc)}]
+        except Exception as exc:
+            logger.warning("结构化调用不可用，降级纯文本解析：%s", exc)
+            return await fallback_plain(ctx)
+    return await fallback_plain(ctx)
+
+
+async def ensure_complete_flow(result: ChatResult, ctx: ModelContext) -> ChatResult:
+    """模型输出被截断时重试一次，仍不完整则拒绝落库。"""
+    if not flow_is_incomplete(result):
+        return result
+    node_count = len(result.flow.nodes) if result.flow else 0
+    edge_count = len(result.flow.edges) if result.flow else 0
+    logger.warning("模型返回流程不完整（%s 节点 / %s 连线），重试一次", node_count, edge_count)
+    repair_messages = ctx.messages + [
+        {
+            "role": "system",
+            "content": (
+                f"上次返回的流程不完整：仅 {node_count} 个节点、{edge_count} 条连线。"
+                "必须一次性输出录制日志对应的全部节点，并用 edges 依次连接相邻节点，不要省略。"
+            ),
+        }
+    ]
+    try:
+        repaired = await chat_completion_structured(
+            ctx.base_url, ctx.api_key, ctx.model_name, repair_messages, on_arguments=ctx.repair,
+        )
+    except Exception:
+        repaired = await fallback_plain(ctx)
+    if flow_is_incomplete(repaired):
+        raise HTTPException(status_code=502, detail="模型返回的流程不完整（节点与连线缺失），请重试或换用其他模型")
+    return restore_locators(repaired, ctx.recording)
 
 
 @app.post("/api/chat", response_model=ChatResponse, response_model_exclude_none=True)
@@ -369,71 +501,18 @@ async def chat(req: ChatRequest) -> ChatResponse:
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    # 录制日志以用户消息中的 JSON 为唯一真源，不在此处重复发送；
-    # 结构化 recording 仅用于后端确定性补全（去重/定位/登录分支）。
     effective_recording = dedupe_repeated_clicks(req.recording)
-    context_blocks: list[str] = []
-    if req.currentFlow is not None:
-        context_blocks.append(
-            "当前画布上的流程 JSON：\n"
-            + json.dumps(req.currentFlow, ensure_ascii=False, indent=2)
-        )
-
-    base_url = req.provider.baseUrl.rstrip("/")
-    model_name = req.provider.modelName
-    messages: list[dict[str, str]] = [
-        {"role": "system", "content": SYSTEM_PROMPT + "\n\n" + schema_prompt()}
-    ]
-    if context_blocks:
-        messages.append(
-            {
-                "role": "system",
-                "content": "\n\n".join(context_blocks)
-                + "\n\n请基于以上上下文回答用户最后一条指令，并输出完整流程 JSON。",
-            }
-        )
-    messages.extend(m.model_dump() for m in req.messages)
-
-    repair = lambda raw: repair_action_arguments(raw, effective_recording)
-
-    async def fallback_plain() -> ChatResult:
-        raw = await chat_completion(
-            base_url=base_url,
-            api_key=api_key,
-            model_name=model_name,
-            messages=messages,
-        )
-        try:
-            return normalize_result(repair_action_arguments(parse_model_json(raw), effective_recording))
-        except (ValueError, json.JSONDecodeError, ValidationError) as exc:
-            logger.warning("模型输出解析失败：%s", raw[:500])
-            raise HTTPException(status_code=502, detail=f"模型未返回合法 JSON：{exc}") from exc
+    ctx = ModelContext(
+        base_url=req.provider.baseUrl.rstrip("/"),
+        api_key=api_key,
+        model_name=req.provider.modelName,
+        messages=build_chat_messages(req),
+        repair=lambda raw: repair_action_arguments(raw, effective_recording),
+        recording=effective_recording,
+    )
 
     try:
-        # 优先使用 tool calling + Pydantic Schema 约束结构化输出；校验失败时带明确修复指令重试
-        retry_messages = messages
-        for attempt in range(2):
-            try:
-                result = await chat_completion_structured(base_url, api_key, model_name, retry_messages, on_arguments=repair)
-                break
-            except ValueError as exc:
-                logger.warning("结构化输出校验失败，回灌重试（第 %s 次）：%s", attempt + 1, exc)
-                retry_messages = messages + [
-                    {
-                        "role": "system",
-                        "content": (
-                            f"上次输出未通过 Schema 校验：{friendly_schema_error(str(exc))}。"
-                            "请补齐所有必填字段（browserAction 的 action、navigate 的非空 url、"
-                            "fill/select 的非空 {{变量名}} value），只输出 Schema 允许的字段，"
-                            "重新生成完整流程。"
-                        ),
-                    }
-                ]
-        else:
-            result = await fallback_plain()
-    except Exception:
-        # 提供商不支持 tools 或调用异常：降级到原有纯文本解析路径
-        result = await fallback_plain()
+        result = await call_model(ctx)
     except AuthenticationError as exc:
         raise HTTPException(status_code=401, detail="API Key 无效或已过期，请检查模型配置") from exc
     except APITimeoutError as exc:
@@ -445,28 +524,6 @@ async def chat(req: ChatRequest) -> ChatResponse:
         raise HTTPException(status_code=502, detail=f"调用模型失败：{exc}") from exc
 
     result = restore_locators(result, effective_recording)
-
-    # 模型偶发输出被截断（节点数对不上连线数），自动重试一次，仍不完整则拒绝落库
-    if flow_is_incomplete(result):
-        node_count = len(result.flow.nodes) if result.flow else 0
-        edge_count = len(result.flow.edges) if result.flow else 0
-        logger.warning("模型返回流程不完整（%s 节点 / %s 连线），重试一次", node_count, edge_count)
-        repair_messages = messages + [
-            {
-                "role": "system",
-                "content": (
-                    f"上次返回的流程不完整：仅 {node_count} 个节点、{edge_count} 条连线。"
-                    "必须一次性输出录制日志对应的全部节点，并用 edges 依次连接相邻节点，不要省略。"
-                ),
-            }
-        ]
-        try:
-            result = await chat_completion_structured(base_url, api_key, model_name, repair_messages, on_arguments=repair)
-        except Exception:
-            result = await fallback_plain()
-        if flow_is_incomplete(result):
-            raise HTTPException(status_code=502, detail="模型返回的流程不完整（节点与连线缺失），请重试或换用其他模型")
-        result = restore_locators(result, effective_recording)
-
+    result = await ensure_complete_flow(result, ctx)
     result = ensure_login_branch(result, effective_recording, req.currentFlow)
-    return ChatResponse(reply=result.reply, flow=result.flow, model=model_name)
+    return ChatResponse(reply=result.reply, flow=result.flow, model=ctx.model_name)

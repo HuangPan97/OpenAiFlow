@@ -2,6 +2,8 @@
 
 本地优先的桌面端自动化流程编排工具：通过 Playwright 录制网页操作，再借助 AI 对话生成可编辑的 React Flow 可视化流程并执行。所有流程数据、API Key 与登录态均保存在本机，不依赖云端服务。
 
+当前版本：**v0.1.0**（初版，2026-12-29）。
+
 ## 功能特性
 
 - **网页录制**：内置浏览器录制点击、输入、选择、按键、导航等步骤，自动脱敏密码输入，自动合并手误重复点击与同控件的中间输入（日期/时间选择器仅保留最终生效值），录制日志自动填入 AI 对话。
@@ -48,7 +50,7 @@ npm run dev
 | `npm start` | 以已构建产物启动 Electron |
 | `npm run typecheck` | TypeScript 类型检查 |
 | `npm run test:js` | Node / Electron 侧测试（34 项，含旧版数据库迁移与 AI 上下文测试） |
-| `uv run --directory python pytest` | Python 侧测试（25 项） |
+| `uv run --directory python pytest` | Python 侧测试（27 项） |
 | `npm run pack:win` | 生成 Windows NSIS 安装包（复用系统 Chrome/Edge） |
 | `npm run pack:win:full` | 生成内嵌 Chromium 的离线兜底安装包 |
 

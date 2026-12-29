@@ -7,12 +7,10 @@ from pydantic import ValidationError
 from aiflow_ai import provider
 from aiflow_ai.main import app
 from aiflow_ai.schemas import (
-    BrowserActionNode,
     ChatResult,
     ClickData,
     FillData,
     FlowPayload,
-    NavigateData,
     SelectData,
     StartNode,
     WaitNode,
@@ -631,3 +629,34 @@ async def test_recording_not_sent_as_system_context(monkeypatch):
     # 后端仍基于 recording 确定性补全定位字段
     assert resp.json()["flow"]["nodes"][0]["data"]["selector"] == "#keyword"
     assert resp.json()["flow"]["nodes"][0]["data"]["ariaName"] == "关键词"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("exc_type", "status", "detail"),
+    [
+        ("AuthenticationError", 401, "API Key 无效"),
+        ("APITimeoutError", 504, "模型请求超时"),
+    ],
+)
+async def test_chat_auth_and_timeout_not_fall_back_to_plain(monkeypatch, exc_type, status, detail):
+    from openai import APITimeoutError, AuthenticationError
+
+    req = httpx.Request("POST", "https://api.example.com/v1/chat/completions")
+
+    async def raise_error(*args, **kwargs):
+        if exc_type == "AuthenticationError":
+            raise AuthenticationError("test error", response=httpx.Response(401, request=req), body=None)
+        raise APITimeoutError(request=req)
+
+    async def unexpected_plain(*args, **kwargs):
+        raise AssertionError("认证/超时错误不应降级到纯文本解析")
+
+    monkeypatch.setattr("aiflow_ai.main.chat_completion_structured", raise_error)
+    monkeypatch.setattr("aiflow_ai.main.chat_completion", unexpected_plain)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post("/api/chat", json=BODY)
+    assert resp.status_code == status, resp.text
+    assert detail in resp.json()["detail"]

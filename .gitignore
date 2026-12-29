@@ -15,4 +15,4 @@ playwright-report/
 build/python/
 build/playwright-browsers/
 release/
-local-docs/
+.codebuddy/

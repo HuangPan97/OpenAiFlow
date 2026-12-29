@@ -57,6 +57,28 @@ def resolve_api_key(api_key: str, api_key_encrypted: str | None, master_key: str
     raise ValueError("尚未配置 API Key，请先在「模型配置」中填写")
 
 
+def create_client(base_url: str, api_key: str, timeout: float) -> AsyncOpenAI:
+    """构造统一的 OpenAI 兼容客户端。"""
+    return AsyncOpenAI(
+        base_url=base_url.rstrip("/"),
+        api_key=api_key,
+        timeout=timeout,
+        max_retries=1,
+    )
+
+
+def flow_tool() -> dict[str, object]:
+    """结构化流程生成 tool 定义。"""
+    return {
+        "type": "function",
+        "function": {
+            "name": "generate_flow",
+            "description": "输出中文回复与符合 AiFlow 节点规范的可视化流程",
+            "parameters": flow_tool_schema(),
+        },
+    }
+
+
 async def chat_completion(
     base_url: str,
     api_key: str,
@@ -64,12 +86,7 @@ async def chat_completion(
     messages: list[dict[str, str]],
     timeout: float = 120.0,
 ) -> str:
-    client = AsyncOpenAI(
-        base_url=base_url.rstrip("/"),
-        api_key=api_key,
-        timeout=timeout,
-        max_retries=1,
-    )
+    client = create_client(base_url, api_key, timeout)
     response = await client.chat.completions.create(
         model=model_name,
         messages=messages,  # type: ignore[arg-type]
@@ -92,26 +109,12 @@ async def chat_completion_structured(
 
     若提供商不支持 tools，抛出原始异常，由调用方降级到纯文本解析。
     """
-    client = AsyncOpenAI(
-        base_url=base_url.rstrip("/"),
-        api_key=api_key,
-        timeout=timeout,
-        max_retries=1,
-    )
+    client = create_client(base_url, api_key, timeout)
     response = await client.chat.completions.create(
         model=model_name,
         messages=messages,  # type: ignore[arg-type]
         temperature=0.2,
-        tools=[
-            {
-                "type": "function",
-                "function": {
-                    "name": "generate_flow",
-                    "description": "输出中文回复与符合 AiFlow 节点规范的可视化流程",
-                    "parameters": flow_tool_schema(),
-                },
-            }
-        ],
+        tools=[flow_tool()],
         tool_choice={"type": "function", "function": {"name": "generate_flow"}},
     )
     if not response.choices:
