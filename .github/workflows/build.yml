@@ -44,15 +44,14 @@ jobs:
         working-directory: node_modules/better-sqlite3
         run: npx --no-install prebuild-install --runtime=electron --target=$(node -p "require('electron/package.json').version") --force
 
+      - name: Install Playwright Chromium
+        run: npx playwright install chromium
+
       - name: Typecheck and tests
         run: |
           npm run typecheck
           npm run test:js
           uv run --directory python pytest
-
-      - name: Install Playwright Chromium (macOS)
-        if: matrix.platform == 'mac'
-        run: npx playwright install chromium
 
       - name: Build Windows installer
         if: matrix.platform == 'win'
