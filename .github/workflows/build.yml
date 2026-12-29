@@ -40,6 +40,10 @@ jobs:
           npm ci
           uv sync --project python --python 3.13
 
+      - name: Install better-sqlite3 prebuild for Electron ABI
+        working-directory: node_modules/better-sqlite3
+        run: npx --no-install prebuild-install --runtime=electron --target=$(node -p "require('electron/package.json').version") --force
+
       - name: Typecheck and tests
         run: |
           npm run typecheck
