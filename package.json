@@ -16,8 +16,11 @@
     "test:js": "cross-env ELECTRON_RUN_AS_NODE=1 electron --test tests/*.test.mjs",
     "start": "electron .",
     "prepare:win:resources": "node scripts/prepare-win-resources.mjs",
+    "prepare:mac:resources": "node scripts/prepare-mac-resources.mjs",
     "pack:win": "npm run build && npm run prepare:win:resources && electron-builder --win --x64",
-    "pack:win:full": "npm run build && cross-env AIFLOW_INCLUDE_BROWSERS=1 npm run prepare:win:resources && electron-builder --win --x64"
+    "pack:win:full": "npm run build && cross-env AIFLOW_INCLUDE_BROWSERS=1 npm run prepare:win:resources && electron-builder --win --x64",
+    "pack:mac": "npm run build && npm run prepare:mac:resources && electron-builder --mac",
+    "pack:mac:full": "npm run build && cross-env AIFLOW_INCLUDE_BROWSERS=1 npm run prepare:mac:resources && electron-builder --mac"
   },
   "dependencies": {
     "@lobehub/icons-static-svg": "^1.107.0",
@@ -91,6 +94,37 @@
         }
       ],
       "artifactName": "AiFlow-Setup-${version}.${ext}"
+    },
+    "mac": {
+      "category": "public.app-category.productivity",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "AiFlow-${version}-${arch}.${ext}"
+    },
+    "dmg": {
+      "title": "AiFlow ${version}",
+      "contents": [
+        {
+          "x": 140,
+          "y": 220,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
     },
     "nsis": {
       "oneClick": false,

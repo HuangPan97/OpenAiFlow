@@ -53,15 +53,40 @@ npm run dev
 | `uv run --directory python pytest` | Python 侧测试（27 项） |
 | `npm run pack:win` | 生成 Windows NSIS 安装包（复用系统 Chrome/Edge） |
 | `npm run pack:win:full` | 生成内嵌 Chromium 的离线兜底安装包 |
+| `npm run pack:mac` | 在 macOS 上生成 arm64 / x64 的 DMG 与 ZIP（复用系统 Chrome） |
+| `npm run pack:mac:full` | 生成内嵌 Chromium 的 macOS 安装包（离线兜底） |
 
-## Windows 打包
+## 打包安装包
 
-`npm run pack:win` 使用 electron-builder 生成 NSIS 安装包，产物位于 `release/`：
+产物统一位于 `release/`，打包前先执行 `npm install` 与 `uv sync --project python`。
+
+### Windows
+
+`npm run pack:win` 使用 electron-builder 生成 NSIS 安装包：
 
 - 安装时写入当前用户卸载注册表项，支持自定义安装目录与桌面/开始菜单快捷方式；
 - 生成 `Uninstall AiFlow.exe`，卸载时清理 `%APPDATA%\aiflow` 与系统凭据管理器中的主密钥；
 - 随包附带独立 Python 运行时（由 `scripts/prepare-win-resources.mjs` 基于 `uv` 环境组装），目标机器无需安装 Python；
-- 默认不内嵌 Chromium，运行时优先复用系统 Chrome → Edge → Playwright Chromium。可通过 `AIFLOW_BROWSER_CHANNEL=chrome|msedge|chromium` 强制指定。
+- 默认不内嵌 Chromium，运行时优先复用系统 Chrome → Edge → Playwright Chromium。可通过 `AIFLOW_BROWSER_CHANNEL=chrome|msedge|chromium` 强制指定；需要离线兜底时用 `npm run pack:win:full`。
+
+### macOS
+
+macOS 安装包**必须在 macOS 上构建**（DMG 依赖系统 `hdiutil` 且需为对应架构签名），在 Mac 上执行：
+
+```bash
+npm ci
+uv sync --project python --python 3.13
+npm run pack:mac        # 复用系统 Chrome，不内嵌 Chromium
+npm run pack:mac:full   # 内嵌 Chromium，需先执行 npx playwright install chromium
+```
+
+- 生成 `AiFlow-0.1.0-arm64.dmg` / `AiFlow-0.1.0-x64.dmg` 及对应 `.zip`，内含独立 Python 运行时（由 `scripts/prepare-mac-resources.mjs` 组装）；`pack:mac:full` 另附带 Chromium；
+- 主密钥由 macOS 钥匙串托管，API Key 与密码类变量均加密落库；
+- 未配置 Apple Developer ID 证书时产出未签名包，首次打开需在「系统设置 → 隐私与安全性」里允许，或右键选择「打开」；正式分发需配置签名与公证。
+
+### GitHub Actions 自动构建
+
+仓库已配置 `.github/workflows/build.yml`：推送 `v*` 标签或在 Actions 页面手动触发 `Build installers`，即可并行产出 Windows 与 macOS 安装包，从对应构建记录的 Artifacts 下载。
 
 ## 目录结构
 
