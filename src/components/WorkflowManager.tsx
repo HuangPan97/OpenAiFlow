@@ -394,6 +394,9 @@ export function WorkflowManager({
                   autoFocus
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing && !busy) void submitCreate();
+                  }}
                   placeholder="例如：自动登录并抓取报表"
                   maxLength={60}
                   className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:outline-none"

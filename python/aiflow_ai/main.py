@@ -369,13 +369,10 @@ async def chat(req: ChatRequest) -> ChatResponse:
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    # 录制日志以用户消息中的 JSON 为唯一真源，不在此处重复发送；
+    # 结构化 recording 仅用于后端确定性补全（去重/定位/登录分支）。
     effective_recording = dedupe_repeated_clicks(req.recording)
     context_blocks: list[str] = []
-    if effective_recording is not None:
-        context_blocks.append(
-            "最近一次网页录制的 JSON 步骤日志（连续重复点击已合并）：\n"
-            + json.dumps(effective_recording, ensure_ascii=False, indent=2)
-        )
     if req.currentFlow is not None:
         context_blocks.append(
             "当前画布上的流程 JSON：\n"

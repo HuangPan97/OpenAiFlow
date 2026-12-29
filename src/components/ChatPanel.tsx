@@ -9,7 +9,7 @@ interface Props {
   messages: ChatMessageView[];
   pendingRecording: RecordingLog | null;
   onDiscardRecording: () => void;
-  onSend: (message: string, recording: RecordingLog | null) => Promise<void>;
+  onSend: (message: string) => Promise<void>;
   onClear: () => void;
   busy: boolean;
   models: ModelView[];
@@ -86,7 +86,7 @@ export function ChatPanel({
     const text = input.trim();
     if (!text || busy) return;
     setInput('');
-    await onSend(text, pendingRecording);
+    await onSend(text);
   };
 
   return (

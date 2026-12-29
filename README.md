@@ -5,7 +5,7 @@
 ## 功能特性
 
 - **网页录制**：内置浏览器录制点击、输入、选择、按键、导航等步骤，自动脱敏密码输入，自动合并手误重复点击与同控件的中间输入（日期/时间选择器仅保留最终生效值），录制日志自动填入 AI 对话。
-- **AI 对话编排**：基于录制日志由大模型生成流程节点，支持多轮自然语言修改；系统提示词独立维护于 `python/aiflow_ai/system_prompt.md`，节点字段规范由 Pydantic Schema 自动派生；兼容 OpenAI 格式 tool calling，对必填字段缺失做确定性补全与中文错误回灌重试，并补全定位信息；发送给模型时仅保留最近 6 轮对话且剥离画布坐标以节省 Token。
+- **AI 对话编排**：基于录制日志由大模型生成流程节点，支持多轮自然语言修改；系统提示词独立维护于 `python/aiflow_ai/system_prompt.md`，节点字段规范由 Pydantic Schema 自动派生；兼容 OpenAI 格式 tool calling，对必填字段缺失做确定性补全与中文错误回灌重试，并补全定位信息；录制日志以用户消息中的 JSON 为唯一真源（可直接编辑修正），发送给模型时仅保留最近 6 轮对话且剥离画布坐标以节省 Token。
 - **可视化编辑**：React Flow 节点画布，支持拖拽编排、节点属性编辑（定位策略/值/等待时长）、竖向分层格式化、清空画布。
 - **流程执行**：按连线遍历执行，支持 `getByRole` 优先的多级定位回退、动态文本正则匹配、登录态检测与会话复用（`storageState` 加密保存）、下载文件另存。
 - **变量与凭据安全**：流程变量 `{{变量名}}` 占位符、文本/密码双类型、AES-256-GCM 加密存储、展示脱敏、仅主进程解密注入；主密钥由操作系统钥匙串托管（Windows 凭据管理器 / macOS Keychain / Linux Secret Service）。
@@ -47,8 +47,8 @@ npm run dev
 | `npm run build` | 构建前端与 Electron 主进程 |
 | `npm start` | 以已构建产物启动 Electron |
 | `npm run typecheck` | TypeScript 类型检查 |
-| `npm run test:js` | Node / Electron 侧测试（33 项，含旧版数据库迁移与 AI 上下文测试） |
-| `uv run --directory python pytest` | Python 侧测试（24 项） |
+| `npm run test:js` | Node / Electron 侧测试（34 项，含旧版数据库迁移与 AI 上下文测试） |
+| `uv run --directory python pytest` | Python 侧测试（25 项） |
 | `npm run pack:win` | 生成 Windows NSIS 安装包（复用系统 Chrome/Edge） |
 | `npm run pack:win:full` | 生成内嵌 Chromium 的离线兜底安装包 |
 

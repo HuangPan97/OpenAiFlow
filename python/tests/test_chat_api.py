@@ -71,7 +71,7 @@ async def test_chat_uses_structured_output(monkeypatch):
     assert len(data["flow"]["nodes"]) == 2
     assert data["flow"]["edges"][0]["target"] == "n2"
     assert captured["api_key"] == "sk-test"
-    assert any("录制" in m["content"] for m in captured["messages"])
+    assert not any("最近一次网页录制的 JSON 步骤日志" in m["content"] for m in captured["messages"])
     assert any("节点类型" in m["content"] for m in captured["messages"])
 
 
@@ -587,3 +587,47 @@ async def test_chat_repairs_missing_tool_fields_end_to_end(monkeypatch):
     assert nodes[0]["data"]["url"] == "https://example.com"
     assert nodes[1]["data"]["value"] == "{{USERNAME}}"
     assert len(calls) == 1  # 无需回灌重试即通过
+
+
+@pytest.mark.asyncio
+async def test_recording_not_sent_as_system_context(monkeypatch):
+    """录制 JSON 只来自用户消息正文；recording 仅用于后端确定性补全。"""
+    captured = {}
+
+    async def fake_structured(base_url, api_key, model_name, messages, on_arguments=None):
+        captured["messages"] = messages
+        return ChatResult.model_validate(
+            {
+                "reply": "已修改",
+                "flow": {
+                    "nodes": [
+                        {
+                            "id": "n1",
+                            "type": "browserAction",
+                            "data": {"label": "输入关键词", "action": "fill", "value": "{{KEYWORD}}"},
+                        }
+                    ],
+                    "edges": [],
+                },
+            }
+        )
+
+    monkeypatch.setattr("aiflow_ai.main.chat_completion_structured", fake_structured)
+    # 主进程从用户消息 JSON 解析出 recording 传给 Python，仅用于后端确定性补全
+    edited_recording = {"steps": [{"type": "fill", "selector": "#keyword", "role": "textbox", "label": "关键词"}]}
+    body = {
+        **BODY,
+        "recording": edited_recording,
+        "messages": [{"role": "user", "content": "```json\n" + json.dumps(edited_recording) + "\n```\n请生成流程"}],
+        "currentFlow": {"nodes": [], "edges": []},
+    }
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post("/api/chat", json=body)
+    assert resp.status_code == 200, resp.text
+    system_contents = [m["content"] for m in captured["messages"] if m["role"] == "system"]
+    assert not any("最近一次网页录制的 JSON 步骤日志" in c for c in system_contents)
+    assert any("当前画布上的流程 JSON" in c for c in system_contents)
+    # 后端仍基于 recording 确定性补全定位字段
+    assert resp.json()["flow"]["nodes"][0]["data"]["selector"] == "#keyword"
+    assert resp.json()["flow"]["nodes"][0]["data"]["ariaName"] == "关键词"

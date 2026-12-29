@@ -5,7 +5,7 @@ import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {db, initContext} from '../dist-electron/context.js';
-import {buildAiChatContext, MAX_HISTORY_TURNS} from '../dist-electron/services/aiContext.js';
+import {buildAiChatContext, MAX_HISTORY_TURNS, parseRecordingFromMessage} from '../dist-electron/services/aiContext.js';
 import {decrypt} from '../dist-electron/security/crypto.js';
 import {maskSecret} from '../dist-electron/security/mask.js';
 import {
@@ -534,4 +534,13 @@ test('AI 上下文：聊天历史按轮次截断且 currentFlow 剥离 position'
   assert.equal('position' in ctx.currentFlow.nodes[0], false);
   assert.deepEqual(ctx.currentFlow.nodes[0].data, { label: '开始' });
   assert.deepEqual(ctx.currentFlow.edges, edges);
+});
+
+test('录制日志唯一真源：从用户消息 JSON 代码块解析，改动随消息生效、损坏则报错', async () => {
+  const edited = { version: 2, startedAt: '2026-12-29', finishedAt: '2026-12-29', url: 'https://example.com', steps: [{ index: 1, type: 'click', selector: '#edited' }] };
+  const message = '系统提示词：...\n```json\n' + JSON.stringify(edited, null, 2) + '\n```\n请生成流程';
+  assert.deepEqual(parseRecordingFromMessage(message), edited);
+  assert.equal(parseRecordingFromMessage('把导出按钮改成立即导出'), null);
+  assert.throws(() => parseRecordingFromMessage('```json\n{broken\n```'), /JSON 格式有误/);
+  assert.throws(() => parseRecordingFromMessage('```json\n{"hello": "world"}\n```'), /缺少 steps 字段/);
 });

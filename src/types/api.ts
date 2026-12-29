@@ -236,7 +236,6 @@ export interface IpcApi {
     workflowId: string;
     modelId?: string;
     message: string;
-    recording?: RecordingLog | null;
   }): Promise<ChatResult>;
 
   sessionList(): Promise<Array<{origin: string; updatedAt: string}>>;

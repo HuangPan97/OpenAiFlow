@@ -31,7 +31,7 @@ class EndData(BaseNodeData):
 
 
 class WaitData(BaseNodeData):
-    timeoutMs: int = Field(default=300, ge=0, description="固定等待时长（毫秒）")
+    timeoutMs: int = Field(default=500, ge=0, description="固定等待时长（毫秒），不得低于 500；导出/下载相关等待不得低于 2000")
 
 
 class LocatorData(BaseNodeData):
@@ -313,7 +313,8 @@ def schema_prompt() -> str:
     lines = [
         "节点类型（type）仅允许：" + "、".join(node_types) + "。",
         "browserAction 的 action 仅允许：" + "、".join(actions) + "。",
-        "wait 节点 data 字段：" + "、".join(WaitData.model_fields.keys()) + "（默认 timeoutMs=300）。",
+        "wait 节点 data 字段：" + "、".join(WaitData.model_fields.keys())
+        + "（默认 timeoutMs=500，所有 wait 节点不得低于 500；导出/下载相关等待不得低于 2000）。",
         "condition 分支节点 data 字段：" + "、".join(ConditionData.model_fields.keys())
         + "；conditionType='loggedIn' 为内置登录态判断（访问 probeUrl 未跳转登录页且无密码框为 true），"
           "conditionType='expression' 为文本/变量表达式；两条出边 sourceHandle 分别为 'true' 和 'false'。",

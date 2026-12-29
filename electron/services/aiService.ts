@@ -1,5 +1,5 @@
 import {maskSecret} from '../security/mask.js';
-import {buildAiChatContext} from './aiContext.js';
+import {buildAiChatContext, parseRecordingFromMessage} from './aiContext.js';
 import {debugLog} from './debugLog.js';
 import {getDecryptedProvider} from './providerService.js';
 import {applyExtractedVariables} from './variableService.js';
@@ -14,8 +14,6 @@ import {
     layoutFlowVertically,
     saveFlow,
 } from './workflowService.js';
-import type {RecordingLog} from './recordingService.js';
-
 export interface ChatResult {
   reply: string;
   flow: { nodes: FlowNode[]; edges: FlowEdge[] } | null;
@@ -24,7 +22,7 @@ export interface ChatResult {
 
 /**
  * 多轮 AI 对话：
- * 1. 录制日志作为上下文附着在首条消息，并持久化到 ChatMessages；
+ * 1. 录制日志由用户消息中的 JSON 代码块解析（用户可编辑），并持久化到 ChatMessages；
  * 2. 由主进程解密 API Key 后调用本地 Python/FastAPI 服务（密钥绝不经渲染进程）；
  * 3. 解析流程 JSON，落库并返回给前端重绘画布。
  */
@@ -32,7 +30,6 @@ export async function chatWithAI(input: {
   workflowId: string;
   modelId?: string;
   message: string;
-  recording?: RecordingLog | null;
 }): Promise<ChatResult> {
   const provider = await getDecryptedProvider(input.modelId);
   // OpenAI SDK 会自动追加 /chat/completions；完整 URL 模式下去掉该后缀避免重复拼接
@@ -41,7 +38,8 @@ export async function chatWithAI(input: {
     : provider.baseUrl;
   const baseUrl = await pythonService.ensureStarted();
 
-  const recordingJson = input.recording ? JSON.stringify(input.recording) : null;
+  const recordingFromMessage = parseRecordingFromMessage(input.message);
+  const recordingJson = recordingFromMessage ? JSON.stringify(recordingFromMessage) : null;
   await appendChatMessage(input.workflowId, 'user', input.message, recordingJson);
 
   const latest = await getWorkflowDetail(input.workflowId);

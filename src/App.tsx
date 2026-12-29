@@ -416,14 +416,14 @@ export default function App() {
     await startExecution(runtime);
   };
 
-  const handleSend = async (message: string, recording: RecordingLog | null) => {
+  const handleSend = async (message: string) => {
     if (!workflow) return;
     // 先乐观回显用户消息，避免等 AI 回复完才出现
     const optimistic: ChatMessageView = {
       id: `local-${Date.now()}`,
       role: 'user',
       content: message,
-      recordingJson: recording ? JSON.stringify(recording) : null,
+      recordingJson: null,
       createdAt: new Date().toISOString(),
     };
     setMessages((prev) => [...prev, optimistic]);
@@ -433,7 +433,6 @@ export default function App() {
         workflowId: workflow.id,
         modelId: activeModelId ?? undefined,
         message,
-        recording: recording ? mergeRecordingLog(recording) : null,
       });
       setMessages(result.messages);
       setPendingRecording(null);

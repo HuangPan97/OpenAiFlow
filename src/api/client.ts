@@ -28,13 +28,11 @@ export function buildChatContext(history: ChatMessageView[], recording: Recordin
 export async function sendChat(input: {
   workflowId: string;
   message: string;
-  recording?: RecordingLog | null;
   modelId?: string;
 }): Promise<ChatResult> {
   return api().aiChat({
     workflowId: input.workflowId,
     modelId: input.modelId,
     message: input.message,
-    recording: input.recording,
   });
 }
