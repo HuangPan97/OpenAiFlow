@@ -33,7 +33,7 @@ BODY = {
 async def test_chat_uses_structured_output(monkeypatch):
     captured = {}
 
-    async def fake_structured(base_url, api_key, model_name, messages):
+    async def fake_structured(base_url, api_key, model_name, messages, on_arguments=None):
         captured["base_url"] = base_url
         captured["api_key"] = api_key
         captured["model"] = model_name
@@ -100,7 +100,7 @@ async def test_chat_falls_back_to_plain_when_tools_unsupported(monkeypatch):
 async def test_chat_retries_schema_validation_error(monkeypatch):
     calls = []
 
-    async def invalid_then_valid(base_url, api_key, model_name, messages):
+    async def invalid_then_valid(base_url, api_key, model_name, messages, on_arguments=None):
         calls.append(messages)
         if len(calls) == 1:
             raise ValueError("模型输出未通过 Schema 校验：type 非法")
@@ -114,7 +114,7 @@ async def test_chat_retries_schema_validation_error(monkeypatch):
     assert resp.status_code == 200, resp.text
     assert resp.json()["reply"] == "重试成功"
     assert len(calls) == 2
-    assert "上次输出未通过校验" in calls[1][-1]["content"]
+    assert "上次输出未通过 Schema 校验" in calls[1][-1]["content"]
 
 
 @pytest.mark.asyncio
@@ -131,7 +131,7 @@ async def test_chat_restores_locators_from_recording(monkeypatch):
         },
     }
 
-    async def minimal_structured(base_url, api_key, model_name, messages):
+    async def minimal_structured(base_url, api_key, model_name, messages, on_arguments=None):
         return normalize_result({
             "reply": "已生成 2 个节点",
             "flow": {
@@ -190,7 +190,7 @@ async def test_chat_rejects_incomplete_flow(monkeypatch):
         },
     }
 
-    async def always_incomplete(base_url, api_key, model_name, messages):
+    async def always_incomplete(base_url, api_key, model_name, messages, on_arguments=None):
         calls.append(messages)
         return ChatResult.model_validate(incomplete)
 
@@ -311,7 +311,7 @@ async def test_chat_restores_password_flag_from_recording(monkeypatch):
         },
     }
 
-    async def minimal_structured(base_url, api_key, model_name, messages):
+    async def minimal_structured(base_url, api_key, model_name, messages, on_arguments=None):
         return normalize_result({
             "reply": "已生成",
             "flow": {
@@ -348,7 +348,7 @@ async def test_chat_auto_injects_login_branch_without_second_turn(monkeypatch):
         },
     }
 
-    async def linear_structured(base_url, api_key, model_name, messages):
+    async def linear_structured(base_url, api_key, model_name, messages, on_arguments=None):
         return normalize_result({
             "reply": "已生成登录流程",
             "flow": {
@@ -392,7 +392,7 @@ async def test_chat_auto_injects_login_branch_without_second_turn(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_chat_repairs_missing_condition_handles(monkeypatch):
-    async def partial_structured(base_url, api_key, model_name, messages):
+    async def partial_structured(base_url, api_key, model_name, messages, on_arguments=None):
         return normalize_result({
             "reply": "已生成",
             "flow": {
@@ -464,3 +464,126 @@ def test_dedupe_repeated_clicks_and_text_pattern():
         ]
     })
     assert restored.flow.nodes[0].data.textPattern == recording["steps"][5]["textPattern"]
+
+
+def test_tool_schema_required_fields_and_action_inference():
+    schema = flow_tool_schema()
+    data_schema = schema["properties"]["flow"]["properties"]["nodes"]["items"]["properties"]["data"]
+    assert {"label", "action", "url", "value"}.issubset(data_schema["required"])
+    assert data_schema["properties"]["url"]["type"] == ["string", "null"]
+    assert data_schema["properties"]["value"]["type"] == ["string", "null"]
+    assert "browserAction 节点必填" in data_schema["properties"]["action"]["description"]
+    assert "必填约束" in schema_prompt() and "Field required" in schema_prompt()
+
+    # 兼容端点漏填 action 时，依据 url / value 确定性推断
+    result = normalize_result({
+        "reply": "ok",
+        "flow": {
+            "nodes": [
+                {"id": "n1", "type": "browserAction", "data": {"label": "打开", "url": "https://example.com"}},
+                {"id": "n2", "type": "browserAction", "data": {"label": "输入", "value": "{{KEYWORD}}"}},
+            ],
+            "edges": [],
+        },
+    })
+    assert result.flow.nodes[0].data.action == "navigate"
+    assert result.flow.nodes[0].data.url == "https://example.com"
+    assert result.flow.nodes[1].data.action == "fill"
+    assert result.flow.nodes[1].data.value == "{{KEYWORD}}"
+
+
+def test_dedupe_transient_date_fills_and_friendly_error():
+    from aiflow_ai.main import dedupe_repeated_clicks, friendly_schema_error
+
+    recording = {
+        "steps": [
+            {"type": "fill", "selector": "#end", "selectorType": "css", "value": "2026-12-24 11:49:02", "ts": 1000},
+            {"type": "fill", "selector": "#end", "selectorType": "css", "value": "2026-12-24 23:59:59", "ts": 1800},
+            {"type": "fill", "selector": "#start", "selectorType": "css", "value": "2026-12-22 00:00:00", "ts": 2500},
+        ]
+    }
+    deduped = dedupe_repeated_clicks(recording)
+    assert len(deduped["steps"]) == 2
+    assert deduped["steps"][0]["value"] == "2026-12-24 23:59:59"
+    assert deduped["steps"][1]["value"] == "2026-12-22 00:00:00"
+
+    err = (
+        "1 validation error for BrowserActionNode\ndata.url\n"
+        "  Field required [type=missing, input_value={}, input_type=dict]"
+    )
+    assert friendly_schema_error(err) == "缺少必填字段：data.url"
+
+
+def test_repair_action_arguments_from_recording():
+    """模拟 qwen3.8-max 漏填 navigate.url / fill.value，用录制步骤确定性补全。"""
+    from aiflow_ai.main import repair_action_arguments
+
+    recording = {
+        "url": "https://example.com",
+        "steps": [
+            {"type": "navigate", "url": "https://example.com/login", "ts": 1000},
+            {"type": "fill", "label": "请输入用户名", "selector": "#user", "value": "zhangsan", "ts": 2000},
+            {"type": "fill", "label": "请输入密码", "selector": "#pwd", "value": "{{PASSWORD}}", "isPassword": True, "ts": 3000},
+            {"type": "fill", "label": "填写起始时间", "selector": "#start", "value": "2026-12-22 00:00:00", "ts": 4000},
+        ],
+    }
+    raw = {
+        "reply": "已生成流程",
+        "flow": {
+            "nodes": [
+                {"id": "n1", "type": "browserAction", "data": {"label": "打开登录页", "action": "navigate"}},
+                {"id": "n2", "type": "browserAction", "data": {"label": "输入用户名", "action": "fill"}},
+                {"id": "n3", "type": "browserAction", "data": {"label": "输入密码", "action": "fill"}},
+                {"id": "n4", "type": "browserAction", "data": {"label": "填写起始时间", "action": "fill"}},
+            ],
+            "edges": [],
+        },
+    }
+    result = normalize_result(repair_action_arguments(raw, recording))
+    data = [n.data for n in result.flow.nodes]  # type: ignore[union-attr]
+    assert data[0].url == "https://example.com/login"
+    assert data[1].value == "{{USERNAME}}" and data[1].variableKey == "USERNAME"
+    assert data[2].value == "{{PASSWORD}}" and data[2].isPassword is True
+    assert data[3].value == "{{START_TIME}}" and data[3].variableKey == "START_TIME"
+    # 绝不把录制明文写入模型输出
+    assert "zhangsan" not in json.dumps(result.model_dump(), ensure_ascii=False)
+
+
+@pytest.mark.asyncio
+async def test_chat_repairs_missing_tool_fields_end_to_end(monkeypatch):
+    """qwen 类模型按扁平 schema 漏填必填字段时，应经 on_arguments 补全并一次成功。"""
+    calls = []
+
+    async def fake_structured(base_url, api_key, model_name, messages, on_arguments=None):
+        calls.append(messages)
+        raw = {
+            "reply": "已生成流程",
+            "flow": {
+                "nodes": [
+                    {"id": "n1", "type": "browserAction", "data": {"label": "打开首页", "action": "navigate"}},
+                    {"id": "n2", "type": "browserAction", "data": {"label": "输入用户名", "action": "fill"}},
+                ],
+                "edges": [{"id": "e1", "source": "n1", "target": "n2"}],
+            },
+        }
+        return normalize_result(on_arguments(raw) if on_arguments else raw)
+
+    monkeypatch.setattr("aiflow_ai.main.chat_completion_structured", fake_structured)
+    body = {
+        **BODY,
+        "recording": {
+            "url": "https://example.com",
+            "steps": [
+                {"type": "navigate", "url": "https://example.com", "ts": 1000},
+                {"type": "fill", "label": "输入用户名", "selector": "#user", "value": "zhangsan", "ts": 2000},
+            ],
+        },
+    }
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post("/api/chat", json=body)
+    assert resp.status_code == 200, resp.text
+    nodes = resp.json()["flow"]["nodes"]
+    assert nodes[0]["data"]["url"] == "https://example.com"
+    assert nodes[1]["data"]["value"] == "{{USERNAME}}"
+    assert len(calls) == 1  # 无需回灌重试即通过

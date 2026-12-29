@@ -5,6 +5,7 @@ import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {db, initContext} from '../dist-electron/context.js';
+import {buildAiChatContext, MAX_HISTORY_TURNS} from '../dist-electron/services/aiContext.js';
 import {decrypt} from '../dist-electron/security/crypto.js';
 import {maskSecret} from '../dist-electron/security/mask.js';
 import {
@@ -258,6 +259,35 @@ test('流程节点/连线/聊天记录持久化', async () => {
   await deleteWorkflow(flow.id);
 });
 
+test('不同流程使用相同节点/连线 ID 保存时互不覆盖', async () => {
+  const flowA = await createWorkflow('流程 A');
+  const flowB = await createWorkflow('流程 B');
+  const nodes = [
+    { id: 'n1', type: 'start', position: { x: 0, y: 0 }, data: { label: '开始' } },
+    { id: 'n2', type: 'wait', position: { x: 0, y: 160 }, data: { label: '等待' } },
+    { id: 'n3', type: 'end', position: { x: 0, y: 320 }, data: { label: '结束' } },
+  ];
+  const edges = [
+    { id: 'e1-2', source: 'n1', target: 'n2' },
+    { id: 'e2-3', source: 'n2', target: 'n3' },
+  ];
+  await saveFlow(flowA.id, nodes, edges);
+  await saveFlow(flowB.id, nodes, edges);
+  const a = await getWorkflowDetail(flowA.id);
+  const b = await getWorkflowDetail(flowB.id);
+  assert.deepEqual(a.nodes.map((n) => n.id).sort(), ['n1', 'n2', 'n3']);
+  assert.deepEqual(b.nodes.map((n) => n.id).sort(), ['n1', 'n2', 'n3']);
+  assert.deepEqual(b.edges.map((e) => `${e.source}->${e.target}`).sort(), ['n1->n2', 'n2->n3']);
+
+  // 再次保存 A 的精简版，B 的节点与连线不应被覆盖或抢走
+  await saveFlow(flowA.id, nodes.slice(0, 2), edges.slice(0, 1));
+  const b2 = await getWorkflowDetail(flowB.id);
+  assert.equal(b2.nodes.length, 3);
+  assert.equal(b2.edges.length, 2);
+  await deleteWorkflow(flowA.id);
+  await deleteWorkflow(flowB.id);
+});
+
 test('自动抽取输入/选择变量：仅用语义变量名、当前流程内去重、录制值兜底且不生成环境变量', async () => {
   const flow = await createWorkflow('变量抽取流程');
   // 全局变量与自动变量名同名时不应触发改名（去重只在当前流程内进行）
@@ -481,4 +511,27 @@ test('获取模型列表：请求 /models、去重、完整 URL 推导与错误�
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test('AI 上下文：聊天历史按轮次截断且 currentFlow 剥离 position', async () => {
+  const messages = Array.from({ length: 20 }, (_, i) => ({
+    id: `m${i}`,
+    role: i % 2 === 0 ? 'user' : 'assistant',
+    content: `消息 ${i}`,
+    recordingJson: null,
+    createdAt: new Date().toISOString(),
+  }));
+  const nodes = [
+    { id: 'n1', type: 'start', position: { x: 120, y: 340 }, data: { label: '开始' } },
+    { id: 'n2', type: 'wait', position: { x: 260, y: 160 }, data: { label: '等待', timeoutMs: 300 } },
+  ];
+  const edges = [{ id: 'e1', source: 'n1', target: 'n2' }];
+  const ctx = buildAiChatContext({ messages, nodes, edges });
+  assert.equal(ctx.messages.length, MAX_HISTORY_TURNS * 2);
+  assert.equal(ctx.messages[0].content, '消息 8');
+  assert.equal(ctx.messages.at(-1).content, '消息 19');
+  assert.equal(ctx.currentFlow.nodes.length, 2);
+  assert.equal('position' in ctx.currentFlow.nodes[0], false);
+  assert.deepEqual(ctx.currentFlow.nodes[0].data, { label: '开始' });
+  assert.deepEqual(ctx.currentFlow.edges, edges);
 });

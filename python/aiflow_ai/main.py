@@ -65,7 +65,7 @@ async def flow_schema() -> dict[str, object]:
 
 
 def dedupe_repeated_clicks(recording: dict | None) -> dict | None:
-    """合并录制日志中 2 秒内连续点击同一元素的手误重复步骤。"""
+    """合并手误重复点击，以及同一控件连续的中间 fill（仅保留最终生效值）。"""
     if not isinstance(recording, dict):
         return recording
     steps = recording.get("steps") or []
@@ -85,8 +85,29 @@ def dedupe_repeated_clicks(recording: dict | None) -> dict | None:
         ):
             last["ts"] = step.get("ts") or last.get("ts")
             continue
+        # 日期/时间选择器等交互会对同一控件产生多条中间 fill，仅保留最后一条（最终值）
+        if (
+            step.get("type") == "fill"
+            and isinstance(last, dict)
+            and last.get("type") == "fill"
+            and last.get("selector") == step.get("selector")
+            and last.get("selectorType") == step.get("selectorType")
+        ):
+            last["value"] = step.get("value")
+            last["ts"] = step.get("ts") or last.get("ts")
+            if step.get("isPassword") is not None:
+                last["isPassword"] = step.get("isPassword")
+            continue
         out.append(step)
     return {**recording, "steps": out}
+
+
+def friendly_schema_error(message: str) -> str:
+    """把 Pydantic 的 Field required 报错转成便于模型纠错的中文提示。"""
+    missing = re.findall(r"([A-Za-z0-9_.]+)\s*\n\s*Field required\s*\[type=missing", message)
+    if missing:
+        return "缺少必填字段：" + "、".join(dict.fromkeys(missing))
+    return message[:300]
 
 
 def restore_locators(result: ChatResult, recording: dict | None) -> ChatResult:
@@ -121,6 +142,63 @@ def restore_locators(result: ChatResult, recording: dict | None) -> ChatResult:
         if isinstance(data, FillData) and data.isPassword is None and match.get("isPassword"):
             data.isPassword = bool(match["isPassword"])
     return result
+
+
+def _semantic_key(data: dict, step: dict, index: int) -> str:
+    """从节点/步骤标签推导兜底语义变量名，主进程会再统一加流程 ID 前缀与去重。"""
+    text = " ".join(str(data.get(k) or step.get(k) or "") for k in ("label", "ariaName", "name")).lower()
+    if "password" in text or "密码" in text:
+        return "PASSWORD"
+    if "user" in text or "用户名" in text or "账号" in text:
+        return "USERNAME"
+    is_time = "time" in text or "时间" in text or "日期" in text
+    if "start" in text or "开始" in text or "起始" in text:
+        return "START_TIME" if is_time else "START"
+    if "end" in text or "结束" in text or "截止" in text:
+        return "END_TIME" if is_time else "END"
+    if "search" in text or "搜索" in text or "关键字" in text:
+        return "SEARCH_KEYWORD"
+    return ("SELECT" if data.get("action") == "select" else "INPUT") + f"_{index}"
+
+
+def repair_action_arguments(raw: object, recording: dict | None) -> object:
+    """模型漏填 navigate.url / fill.value 时，用录制步骤确定性补全后再做 Schema 校验。
+
+    主进程 applyExtractedVariables 会从录制步骤取默认值、按 variableKey 生成最终变量名，
+    因此这里只需给出占位符，绝不把录制明文写入模型输出。
+    """
+    if not isinstance(raw, dict) or not isinstance(recording, dict):
+        return raw
+    flow = raw.get("flow")
+    if not isinstance(flow, dict) or not isinstance(flow.get("nodes"), list):
+        return raw
+    steps = [s for s in recording.get("steps") or [] if isinstance(s, dict)]
+    action_steps = [s for s in steps if s.get("type") in ("click", "fill", "select", "press", "navigate")]
+    cursor = 0
+    for node in flow["nodes"]:
+        if not isinstance(node, dict) or node.get("type") != "browserAction":
+            continue
+        data = node.get("data")
+        if not isinstance(data, dict):
+            continue
+        action = data.get("action")
+        if action not in ("navigate", "fill", "select"):
+            continue
+        match = next((s for s in action_steps[cursor:] if s.get("type") == action), None)
+        if match is None:
+            continue
+        cursor = action_steps.index(match, cursor) + 1
+        if action == "navigate" and not data.get("url"):
+            url = match.get("url") or recording.get("url")
+            if url:
+                data["url"] = str(url)
+        elif action in ("fill", "select") and not data.get("value"):
+            key = _semantic_key(data, match, cursor)
+            data["value"] = "{{" + key + "}}"
+            data.setdefault("variableKey", key)
+            if action == "fill" and data.get("isPassword") is None and match.get("isPassword"):
+                data["isPassword"] = bool(match["isPassword"])
+    return raw
 
 
 def flow_is_incomplete(result: ChatResult) -> bool:
@@ -319,6 +397,8 @@ async def chat(req: ChatRequest) -> ChatResponse:
         )
     messages.extend(m.model_dump() for m in req.messages)
 
+    repair = lambda raw: repair_action_arguments(raw, effective_recording)
+
     async def fallback_plain() -> ChatResult:
         raw = await chat_completion(
             base_url=base_url,
@@ -327,31 +407,36 @@ async def chat(req: ChatRequest) -> ChatResponse:
             messages=messages,
         )
         try:
-            return normalize_result(parse_model_json(raw))
+            return normalize_result(repair_action_arguments(parse_model_json(raw), effective_recording))
         except (ValueError, json.JSONDecodeError, ValidationError) as exc:
             logger.warning("模型输出解析失败：%s", raw[:500])
             raise HTTPException(status_code=502, detail=f"模型未返回合法 JSON：{exc}") from exc
 
     try:
-        # 优先使用 tool calling + Pydantic Schema 约束结构化输出
-        try:
-            result = await chat_completion_structured(base_url, api_key, model_name, messages)
-        except ValueError as exc:
-            # Schema 校验失败：把错误回灌模型重试一次，仍失败则降级纯文本解析
-            logger.warning("结构化输出校验失败，重试一次：%s", exc)
-            retry_messages = messages + [
-                {
-                    "role": "system",
-                    "content": f"上次输出未通过校验：{exc}。请严格按工具参数 Schema 重新生成。",
-                }
-            ]
+        # 优先使用 tool calling + Pydantic Schema 约束结构化输出；校验失败时带明确修复指令重试
+        retry_messages = messages
+        for attempt in range(2):
             try:
-                result = await chat_completion_structured(base_url, api_key, model_name, retry_messages)
-            except Exception:
-                result = await fallback_plain()
-        except Exception:
-            # 提供商不支持 tools 或调用异常：降级到原有纯文本解析路径
+                result = await chat_completion_structured(base_url, api_key, model_name, retry_messages, on_arguments=repair)
+                break
+            except ValueError as exc:
+                logger.warning("结构化输出校验失败，回灌重试（第 %s 次）：%s", attempt + 1, exc)
+                retry_messages = messages + [
+                    {
+                        "role": "system",
+                        "content": (
+                            f"上次输出未通过 Schema 校验：{friendly_schema_error(str(exc))}。"
+                            "请补齐所有必填字段（browserAction 的 action、navigate 的非空 url、"
+                            "fill/select 的非空 {{变量名}} value），只输出 Schema 允许的字段，"
+                            "重新生成完整流程。"
+                        ),
+                    }
+                ]
+        else:
             result = await fallback_plain()
+    except Exception:
+        # 提供商不支持 tools 或调用异常：降级到原有纯文本解析路径
+        result = await fallback_plain()
     except AuthenticationError as exc:
         raise HTTPException(status_code=401, detail="API Key 无效或已过期，请检查模型配置") from exc
     except APITimeoutError as exc:
@@ -379,7 +464,7 @@ async def chat(req: ChatRequest) -> ChatResponse:
             }
         ]
         try:
-            result = await chat_completion_structured(base_url, api_key, model_name, repair_messages)
+            result = await chat_completion_structured(base_url, api_key, model_name, repair_messages, on_arguments=repair)
         except Exception:
             result = await fallback_plain()
         if flow_is_incomplete(result):

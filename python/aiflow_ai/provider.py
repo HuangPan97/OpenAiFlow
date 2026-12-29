@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 
 from openai import AsyncOpenAI
 from pydantic import ValidationError
@@ -85,6 +86,7 @@ async def chat_completion_structured(
     model_name: str,
     messages: list[dict[str, str]],
     timeout: float = 120.0,
+    on_arguments: Callable[[dict], dict] | None = None,
 ) -> ChatResult:
     """通过 OpenAI 兼容 tool calling 强制模型按 Pydantic Schema 输出，并做校验。
 
@@ -119,7 +121,10 @@ async def chat_completion_structured(
         raise RuntimeError("模型未返回结构化工具调用")
     arguments = tool_calls[0].function.arguments
     try:
-        return normalize_result(arguments)
+        raw = json.loads(arguments)
+        if on_arguments is not None:
+            raw = on_arguments(raw)
+        return normalize_result(raw)
     except (json.JSONDecodeError, ValidationError, ValueError) as exc:
         raise ValueError(f"模型输出未通过 Schema 校验：{exc}") from exc
 

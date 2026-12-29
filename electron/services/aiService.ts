@@ -1,4 +1,5 @@
 import {maskSecret} from '../security/mask.js';
+import {buildAiChatContext} from './aiContext.js';
 import {debugLog} from './debugLog.js';
 import {getDecryptedProvider} from './providerService.js';
 import {applyExtractedVariables} from './variableService.js';
@@ -49,15 +50,20 @@ export async function chatWithAI(input: {
     [...latest.messages].reverse().find((m) => m.recordingJson)?.recordingJson ??
     null;
 
+  const context = buildAiChatContext({
+    messages: latest.messages,
+    nodes: latest.nodes,
+    edges: latest.edges,
+  });
   const requestBody = {
     provider: {
       baseUrl: requestBaseUrl,
       apiKey: maskSecret(provider.apiKey),
       modelName: provider.modelName,
     },
-    messages: latest.messages.map((m) => ({ role: m.role, content: m.content })),
+    messages: context.messages,
     recording: recordingContext ? JSON.parse(recordingContext) : null,
-    currentFlow: { nodes: latest.nodes, edges: latest.edges },
+    currentFlow: context.currentFlow,
   };
   debugLog('AI 请求输入', requestBody);
 

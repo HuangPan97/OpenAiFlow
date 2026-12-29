@@ -45,6 +45,19 @@ export interface ChatMessageView {
   createdAt: string;
 }
 
+const ID_SCOPE_SEP = '::';
+
+/** 节点/连线主键在数据库中全局唯一，按流程加前缀避免不同流程的 n1/n2 互相覆盖 */
+function scopeId(workflowId: string, id: string): string {
+  const prefix = `${workflowId}${ID_SCOPE_SEP}`;
+  return id.startsWith(prefix) ? id : `${prefix}${id}`;
+}
+
+function unscopeId(workflowId: string, id: string): string {
+  const prefix = `${workflowId}${ID_SCOPE_SEP}`;
+  return id.startsWith(prefix) ? id.slice(prefix.length) : id;
+}
+
 function toFlowNode(row: WorkflowNode): FlowNode {
   let data: Record<string, unknown> = {};
   try {
@@ -53,7 +66,7 @@ function toFlowNode(row: WorkflowNode): FlowNode {
     data = {};
   }
   return {
-    id: row.id,
+    id: unscopeId(row.workflowId, row.id),
     type: row.type,
     position: { x: row.positionX, y: row.positionY },
     data: { label: row.label, ...data },
@@ -62,9 +75,9 @@ function toFlowNode(row: WorkflowNode): FlowNode {
 
 function toFlowEdge(row: WorkflowConnection): FlowEdge {
   return {
-    id: row.id,
-    source: row.source,
-    target: row.target,
+    id: unscopeId(row.workflowId, row.id),
+    source: unscopeId(row.workflowId, row.source),
+    target: unscopeId(row.workflowId, row.target),
     sourceHandle: row.sourceHandle,
     targetHandle: row.targetHandle,
   };
@@ -162,7 +175,7 @@ export async function saveFlow(
       const { label, ...rest } = n.data ?? {};
       await nodeRepo.save(
         nodeRepo.create({
-          id: n.id || randomUUID(),
+          id: scopeId(workflowId, n.id || randomUUID()),
           workflowId,
           type: n.type || 'browserAction',
           label: String(label ?? n.data?.label ?? n.type ?? '节点'),
@@ -177,10 +190,10 @@ export async function saveFlow(
     for (const e of edges) {
       await edgeRepo.save(
         edgeRepo.create({
-          id: e.id || randomUUID(),
+          id: scopeId(workflowId, e.id || randomUUID()),
           workflowId,
-          source: e.source,
-          target: e.target,
+          source: scopeId(workflowId, e.source),
+          target: scopeId(workflowId, e.target),
           sourceHandle: e.sourceHandle ?? null,
           targetHandle: e.targetHandle ?? null,
         }),

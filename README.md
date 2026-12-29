@@ -4,14 +4,14 @@
 
 ## 功能特性
 
-- **网页录制**：内置浏览器录制点击、输入、选择、按键、导航等步骤，自动脱敏密码输入，录制日志自动填入 AI 对话。
-- **AI 对话编排**：基于录制日志由大模型生成流程节点，支持多轮自然语言修改；兼容 OpenAI 格式 tool calling，内置 Pydantic Schema 严格校验与定位信息补全。
+- **网页录制**：内置浏览器录制点击、输入、选择、按键、导航等步骤，自动脱敏密码输入，自动合并手误重复点击与同控件的中间输入（日期/时间选择器仅保留最终生效值），录制日志自动填入 AI 对话。
+- **AI 对话编排**：基于录制日志由大模型生成流程节点，支持多轮自然语言修改；系统提示词独立维护于 `python/aiflow_ai/system_prompt.md`，节点字段规范由 Pydantic Schema 自动派生；兼容 OpenAI 格式 tool calling，对必填字段缺失做确定性补全与中文错误回灌重试，并补全定位信息；发送给模型时仅保留最近 6 轮对话且剥离画布坐标以节省 Token。
 - **可视化编辑**：React Flow 节点画布，支持拖拽编排、节点属性编辑（定位策略/值/等待时长）、竖向分层格式化、清空画布。
 - **流程执行**：按连线遍历执行，支持 `getByRole` 优先的多级定位回退、动态文本正则匹配、登录态检测与会话复用（`storageState` 加密保存）、下载文件另存。
 - **变量与凭据安全**：流程变量 `{{变量名}}` 占位符、文本/密码双类型、AES-256-GCM 加密存储、展示脱敏、仅主进程解密注入；主密钥由操作系统钥匙串托管（Windows 凭据管理器 / macOS Keychain / Linux Secret Service）。
 - **模型配置**：预设 14 家渠道商并附带品牌矢量 Logo（来自 MIT 包 `@lobehub/icons-static-svg`，支持在 `src/assets/provider-logos/` 自定义覆盖）；渠道商与模型分离，同一渠道商下可配置多款模型，填入 API Key 后可一键获取实时模型列表、输入过滤或手填模型 ID、测试连接，也支持自定义 OpenAI 兼容模型。
 - **浏览器复用**：录制与执行优先复用系统已安装的 Chrome / Edge，无需额外下载 Chromium。
-- **本地数据管理**：SQLite 持久化，流程导入/导出/复制、拖拽排序、自动保存开关、环境变量与执行变量映射管理。
+- **本地数据管理**：SQLite 持久化，流程导入/导出/复制、拖拽排序、自动保存开关、环境变量与执行变量映射管理；节点与连线主键按流程隔离，多个流程使用相同节点编号时互不覆盖。
 
 ## 技术栈
 
@@ -47,8 +47,8 @@ npm run dev
 | `npm run build` | 构建前端与 Electron 主进程 |
 | `npm start` | 以已构建产物启动 Electron |
 | `npm run typecheck` | TypeScript 类型检查 |
-| `npm run test:js` | Node / Electron 侧测试（31 项，含旧版数据库迁移测试） |
-| `uv run --project python pytest` | Python 侧测试（20 项） |
+| `npm run test:js` | Node / Electron 侧测试（33 项，含旧版数据库迁移与 AI 上下文测试） |
+| `uv run --directory python pytest` | Python 侧测试（24 项） |
 | `npm run pack:win` | 生成 Windows NSIS 安装包（复用系统 Chrome/Edge） |
 | `npm run pack:win:full` | 生成内嵌 Chromium 的离线兜底安装包 |
 
@@ -68,10 +68,10 @@ electron/           Electron 主进程、IPC 契约、数据库、加密、服�
   ipc/              IPC 契约与处理器（新增 IPC 需同步 contract.ts / preload.ts / src/types/api.ts / handlers.ts）
   db/               TypeORM 实体（渠道商 ModelProvider / 模型 ModelConfig）、数据源与预设渠道商
   security/         AES-256-GCM 加解密、系统钥匙串、脱敏
-  services/         录制、执行、AI、Python 子进程、会话、浏览器启动等
+  services/         录制、执行、AI（含 aiContext.ts 上下文组装）、Python 子进程、会话、浏览器启动等
 src/                React 前端（画布、聊天面板、变量与模型配置等）
   assets/provider-logos/  可选的自定义渠道商 Logo 覆盖（按 <presetKey>.png/.svg/... 命名）
-python/aiflow_ai/   FastAPI 服务、Pydantic Schema、提示词与模型适配
+python/aiflow_ai/   FastAPI 服务、Pydantic Schema、system_prompt.md 提示词与模型适配
 scripts/            Windows 打包资源准备脚本
 build/installer.nsh NSIS 卸载钩子
 tests/              Node / Electron 集成测试

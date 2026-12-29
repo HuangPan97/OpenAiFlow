@@ -205,8 +205,15 @@ def flow_tool_schema() -> dict[str, object]:
     data_props["action"] = {
         "type": "string",
         "enum": list(ActionType.__args__),
-        "description": "browserAction 专属动作",
+        "description": "browserAction 节点必填；决定 data 的其余字段",
     }
+    if isinstance(data_props.get("url"), dict):
+        data_props["url"].pop("minLength", None)
+        data_props["url"]["type"] = ["string", "null"]
+        data_props["url"]["description"] = "action='navigate' 时必填非空目标网址；其他 action 填 null"
+    if isinstance(data_props.get("value"), dict):
+        data_props["value"]["type"] = ["string", "null"]
+        data_props["value"]["description"] = "action='fill'/'select' 时必填 {{变量名}} 占位符；其他 action 填 null"
     return {
         "type": "object",
         "additionalProperties": False,
@@ -230,7 +237,7 @@ def flow_tool_schema() -> dict[str, object]:
                                 "data": {
                                     "type": "object",
                                     "additionalProperties": False,
-                                    "required": ["label"],
+                                    "required": ["label", "action", "url", "value"],
                                     "properties": data_props,
                                 },
                             },
@@ -275,6 +282,14 @@ def normalize_result(raw: object) -> ChatResult:
                 continue
             node_type = node.get("type")
             if node_type == "browserAction":
+                # 兼容端点偶发漏填 action：依据已有字段确定性推断，避免 Field required 失败
+                if not data.get("action"):
+                    if data.get("url"):
+                        data["action"] = "navigate"
+                    elif "value" in data or "isPassword" in data:
+                        data["action"] = "fill"
+                    elif data.get("key"):
+                        data["action"] = "press"
                 cls = ACTION_DATA_CLASSES.get(data.get("action"))
             else:
                 cls = {"start": StartData, "end": EndData, "wait": WaitData, "condition": ConditionData}.get(node_type)
@@ -306,5 +321,10 @@ def schema_prompt() -> str:
     ]
     for action, fields in action_fields.items():
         lines.append(f"- {action}：{'、'.join(fields)}")
+    lines.append(
+        "必填约束：所有节点 data 必须包含 label；browserAction 节点 data 必须包含 action；"
+        "action='navigate' 必须包含非空 url；action='fill' 与 action='select' 必须包含非空 value（{{变量名}} 占位符）；"
+        "缺失任一必填字段都会触发 Field required 校验失败。"
+    )
     lines.append("严禁输出上述之外的节点类型、action 或 data 字段；完整结构由工具参数 Schema 约束。")
     return "\n".join(lines)
